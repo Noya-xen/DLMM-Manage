@@ -36,7 +36,6 @@ import { normalizeMint, swapToken, swapWalletTokenToSolWithRetry } from "./walle
 import { appendDecision } from "../decision-log.js";
 import { getAndClearStagedSignals } from "../signal-tracker.js";
 import { computePositions, isClosedPnlSuspicious } from "./pnl.js";
-import { getGmgnTokenFees, hasGmgnApiKey } from "./gmgn.js";
 import { notifyClose } from "../telegram.js";
 import { enqueueSwapRecovery } from "../swap-recovery-queue.js";
 
@@ -643,51 +642,6 @@ export async function deployPosition({
     return { success: false, error: "Token on cooldown — recently closed out-of-range too many times. Try a different token." };
   }
 
-  // ─── Hard Gate: minTokenFeesSol + maxTop10Pct ───
-  // Block deploy if global fees are too low (bundled/scam) or top 10 holders are too concentrated.
-  // Safety net in case the LLM ignores prompt instructions.
-  const minTokenFeesSol = config.screening.minTokenFeesSol == null ? null : Number(config.screening.minTokenFeesSol);
-  const maxTop10Pct = config.screening.maxTop10Pct == null ? null : Number(config.screening.maxTop10Pct);
-  if ((minTokenFeesSol != null && minTokenFeesSol > 0) || (maxTop10Pct != null && maxTop10Pct > 0)) {
-    try {
-      const independentGmgnFees = config.gmgn?.feeSource === "gmgn" && hasGmgnApiKey()
-        ? await getGmgnTokenFees(baseMint)
-        : null;
-      if (minTokenFeesSol != null && independentGmgnFees?.total_fee != null && independentGmgnFees.total_fee < minTokenFeesSol) {
-        return {
-          success: false,
-          error: `Hard gate blocked: GMGN total_fee (${independentGmgnFees.total_fee}) is below minimum threshold (${minTokenFeesSol} SOL).`,
-        };
-      }
-      const feesRes = await fetch(`https://datapi.jup.ag/v1/assets/search?query=${baseMint}`);
-      if (feesRes.ok) {
-        const feesData = await feesRes.json();
-        const tokenInfo = Array.isArray(feesData) ? feesData[0] : feesData;
-
-        // Prefer GMGN total_fee; fall back to Jupiter when disabled, keyless, or unavailable.
-        const gmgnFees = independentGmgnFees;
-        const globalFeesSol = gmgnFees?.total_fee != null
-          ? gmgnFees.total_fee
-          : tokenInfo?.fees != null
-            ? parseFloat(tokenInfo.fees.toFixed(2))
-            : null;
-        if (minTokenFeesSol != null && globalFeesSol != null && globalFeesSol < minTokenFeesSol) {
-          log("deploy", `⛔ HARD GATE: global_fees_sol ${globalFeesSol} < ${minTokenFeesSol} — blocked deploy for ${pool_address.slice(0, 8)}`);
-          return { success: false, error: `Hard gate blocked: global_fees_sol (${globalFeesSol}) is below minimum threshold (${minTokenFeesSol} SOL). Low fees indicate bundled transactions or scam token.` };
-        }
-
-        // Check top 10 holder concentration
-        const top10Pct = tokenInfo?.audit?.topHoldersPercentage;
-        if (top10Pct != null && maxTop10Pct != null && maxTop10Pct > 0 && top10Pct > maxTop10Pct) {
-          log("deploy", `⛔ HARD GATE: top10 holders ${top10Pct.toFixed(1)}% > ${maxTop10Pct}% — blocked deploy for ${pool_address.slice(0, 8)}`);
-          return { success: false, error: `Hard gate blocked: top 10 holders control ${top10Pct.toFixed(1)}% of supply (limit: ${maxTop10Pct}%). Too concentrated — rug risk.` };
-        }
-      }
-    } catch (err) {
-      log("deploy_warn", `Pre-deploy Jupiter check failed (proceeding): ${err.message}`);
-      // Fail-open: if API is down, don't block deploy
-    }
-  }
   const activeBin = await pool.getActiveBin();
   const actualBinStep = pool.lbPair.binStep;
   const activePrice = Number(getPriceOfBinByBinId(activeBin.binId, actualBinStep).toString());
