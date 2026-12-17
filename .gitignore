@@ -1,0 +1,11 @@
+.env
+user-config.json
+state.json
+state.json.*
+wallet-sol-history.json
+wallet-activity.json
+swap-recovery.json
+telegram-outbox.json
+logs/
+node_modules/
+*.corrupt-*
