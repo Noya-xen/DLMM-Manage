@@ -23,6 +23,7 @@ import {
 } from "./manager-settings.js";
 
 const SEP = "━━━━━━━━━━━━━━━━━━";
+const pendingInputs = new Map();
 
 function fmt(value, decimals = 4) {
   const number = Number(value);
@@ -204,18 +205,128 @@ function settingsText() {
 }
 
 function settingsButtons() {
+  const global = getManagerSettings().global;
   return [
-    [{ text: "🎯 TP −", callback_data: "ui:set:tp_down" }, { text: "🎯 TP +", callback_data: "ui:set:tp_up" }],
-    [{ text: "📉 Toggle Trailing", callback_data: "ui:set:trail_toggle" }],
+    [{ text: `🎯 TP: ${fmt(global.takeProfitPct, 2)}%`, callback_data: "ui:input:tp" }],
+    [{ text: `📉 Trigger: ${fmt(global.trailingTriggerPct, 2)}%`, callback_data: "ui:input:trail_trigger" }, { text: `📉 Drop: ${fmt(global.trailingDropPct, 2)}%`, callback_data: "ui:input:trail_drop" }],
+    [{ text: global.trailingTakeProfit ? "⏸ Disable Trailing" : "▶️ Enable Trailing", callback_data: "ui:set:trail_toggle" }],
+    [{ text: `🔺 OOR bins: ${global.outOfRangeBinsToClose}`, callback_data: "ui:input:oor_bins" }, { text: `⏱ OOR wait: ${global.outOfRangePumpWaitMinutes}m`, callback_data: "ui:input:oor_wait" }],
     [{ text: "🔁 Toggle FLIPS", callback_data: "ui:set:flips_toggle" }],
-    [{ text: "📐 Range −", callback_data: "ui:set:range_down" }, { text: "📐 Range +", callback_data: "ui:set:range_up" }],
-    [{ text: "⏰ Time −", callback_data: "ui:set:time_down" }, { text: "⏰ Time +", callback_data: "ui:set:time_up" }],
+    [{ text: `📐 Range: ${fmt(global.flips.rangeTriggerPct, 1)}%`, callback_data: "ui:input:range" }, { text: `⏰ Time: ${fmt(global.flips.intervalHours, 2)}h`, callback_data: "ui:input:time" }],
     [{ text: "⬅️ Back", callback_data: "ui:home" }],
   ];
 }
 
 async function showSettings(message) {
   return render(message, settingsText(), settingsButtons());
+}
+
+function inputSessionKey(message) {
+  return String(message?.chat?.id ?? message?.from?.id ?? "default");
+}
+
+const NUMBER_INPUTS = {
+  tp: { title: "TAKE PROFIT", label: "Take Profit", unit: "%", min: 0.01, max: 1000, example: "20" },
+  trail_trigger: { title: "TRAILING TRIGGER", label: "Trailing trigger", unit: "%", min: 0.01, max: 1000, example: "2.5" },
+  trail_drop: { title: "TRAILING DROP", label: "Trailing drop", unit: "%", min: 0.01, max: 1000, example: "0.5" },
+  range: { title: "FLIPS RANGE", label: "FLIPS range trigger", unit: "%", min: 0.01, max: 99.99, example: "50" },
+  time: { title: "FLIPS TIME", label: "FLIPS time interval", unit: "jam", min: 0.01, max: 168, example: "5" },
+  oor_bins: { title: "OOR BINS", label: "OOR pump bin distance", unit: "bin", min: 0, max: 1000, integer: true, example: "10" },
+  oor_wait: { title: "OOR WAIT", label: "OOR pump wait", unit: "menit", min: 1, max: 10080, integer: true, example: "30" },
+};
+
+function currentInputValue(kind, positionAddress = null) {
+  const settings = positionAddress ? getEffectivePositionSettings(positionAddress) : getManagerSettings().global;
+  if (kind === "tp") return settings.takeProfitPct;
+  if (kind === "trail_trigger") return settings.trailingTriggerPct;
+  if (kind === "trail_drop") return settings.trailingDropPct;
+  if (kind === "range") return settings.flips.rangeTriggerPct;
+  if (kind === "time") return settings.flips.intervalHours;
+  if (kind === "oor_bins") return settings.outOfRangeBinsToClose;
+  if (kind === "oor_wait") return settings.outOfRangePumpWaitMinutes;
+  return null;
+}
+
+function inputPrompt(kind, positionAddress = null, positionLabel = null) {
+  const spec = NUMBER_INPUTS[kind];
+  const current = currentInputValue(kind, positionAddress);
+  const scope = positionLabel ? `Position ${positionLabel}` : "Global settings";
+  return [
+    `✏️ INPUT ${spec.title}`,
+    SEP,
+    `Scope: ${scope}`,
+    `Current: ${fmt(current, 2)} ${spec.unit}`,
+    "",
+    `Kirim angka untuk ${spec.label}.`,
+    `Contoh: ${spec.example}`,
+    spec.integer ? "Gunakan bilangan bulat." : "Angka desimal diperbolehkan.",
+    `Batas: ${spec.min} sampai ${spec.max} ${spec.unit}.`,
+    "",
+    "Ketik /cancel untuk membatalkan.",
+    SEP,
+  ].join("\n");
+}
+
+async function requestNumberInput(message, kind, { positionAddress = null, positionIndex = null, backCallback = "ui:settings" } = {}) {
+  if (!NUMBER_INPUTS[kind]) return showSettings(message);
+  pendingInputs.set(inputSessionKey(message), { kind, positionAddress, positionIndex, backCallback });
+  return render(message, inputPrompt(kind, positionAddress, positionIndex ? `#${positionIndex}` : null), [[{ text: "❌ Cancel", callback_data: backCallback }]]);
+}
+
+function parseNumberInput(text, spec) {
+  const normalized = String(text || "").trim().replace(/%/g, "").replace(/,/g, ".");
+  if (!/^-?\d+(?:\.\d+)?$/.test(normalized)) return { error: "Masukkan angka saja, contoh: 2.5" };
+  const value = Number(normalized);
+  if (!Number.isFinite(value)) return { error: "Angka tidak valid." };
+  if (spec.integer && !Number.isInteger(value)) return { error: "Nilai ini harus berupa bilangan bulat." };
+  if (value < spec.min || value > spec.max) return { error: `Nilai harus antara ${spec.min} dan ${spec.max} ${spec.unit}.` };
+  return { value };
+}
+
+function applyNumberInput(pending, value) {
+  const { kind, positionAddress } = pending;
+  if (positionAddress) {
+    const patch = kind === "tp"
+      ? { takeProfitPct: value }
+      : kind === "trail_trigger"
+        ? { trailingTriggerPct: value }
+        : kind === "trail_drop"
+          ? { trailingDropPct: value }
+          : {};
+    updatePositionSettings(positionAddress, patch);
+    return;
+  }
+  if (kind === "tp") updateGlobalSettings({ takeProfitPct: value });
+  else if (kind === "trail_trigger") updateGlobalSettings({ trailingTriggerPct: value });
+  else if (kind === "trail_drop") updateGlobalSettings({ trailingDropPct: value });
+  else if (kind === "oor_bins") updateGlobalSettings({ outOfRangeBinsToClose: value });
+  else if (kind === "oor_wait") updateGlobalSettings({ outOfRangePumpWaitMinutes: value });
+  else if (kind === "range") updateGlobalFlips({ rangeTriggerPct: value });
+  else if (kind === "time") updateGlobalFlips({ intervalHours: value });
+}
+
+async function handlePendingNumberInput(message, text) {
+  const key = inputSessionKey(message);
+  const pending = pendingInputs.get(key);
+  if (!pending) return false;
+  if (/^\/(cancel|batal)$/i.test(String(text).trim())) {
+    pendingInputs.delete(key);
+    await sendMessage("↩️ Input dibatalkan.");
+    await (pending.positionIndex ? showPosition(message, pending.positionIndex) : showSettings(message));
+    return true;
+  }
+  const spec = NUMBER_INPUTS[pending.kind];
+  const parsed = parseNumberInput(text, spec);
+  if (parsed.error) {
+    await sendMessage(`❌ ${parsed.error}\n\n${inputPrompt(pending.kind, pending.positionAddress, pending.positionIndex ? `#${pending.positionIndex}` : null)}`);
+    return true;
+  }
+  applyNumberInput(pending, parsed.value);
+  pendingInputs.delete(key);
+  await sendMessage(`✅ ${spec.label} disimpan: ${fmt(parsed.value, 2)} ${spec.unit}`);
+  if (pending.positionIndex) await showPosition(message, pending.positionIndex);
+  else await showSettings(message);
+  return true;
 }
 
 async function showStrategy(message) {
@@ -251,8 +362,8 @@ async function showFlips(message) {
     "Exit OOR/TP/Trailing: selalu lebih prioritas.",
     SEP,
   ].join("\n"), [
-    [{ text: "📐 Range −", callback_data: "ui:set:range_down" }, { text: "📐 Range +", callback_data: "ui:set:range_up" }],
-    [{ text: "⏰ Time −", callback_data: "ui:set:time_down" }, { text: "⏰ Time +", callback_data: "ui:set:time_up" }],
+    [{ text: `📐 Set Range (${fmt(global.flips.rangeTriggerPct, 1)}%)`, callback_data: "ui:input:range" }],
+    [{ text: `⏰ Set Time (${fmt(global.flips.intervalHours, 2)}h)`, callback_data: "ui:input:time" }],
     [{ text: global.flips.enabled ? "⏸ Disable" : "▶️ Activate", callback_data: "ui:set:flips_toggle" }],
     [{ text: "⬅️ Back", callback_data: "ui:strategy" }],
   ]);
@@ -265,18 +376,22 @@ async function showPositionSetting(message, index, section) {
   const settings = getEffectivePositionSettings(position.position);
   const label = section === "tp" ? "TAKE PROFIT" : section === "trail" ? "TRAILING TP" : "POSITION STRATEGY";
   const text = section === "tp"
-    ? ["🎯 TAKE PROFIT", SEP, `Position: #${index} ${position.pair}`, `Current: ${fmt(settings.takeProfitPct, 2)}%`, "Pilih nilai preset:"].join("\n")
+    ? ["🎯 TAKE PROFIT", SEP, `Position: #${index} ${position.pair}`, `Current: ${fmt(settings.takeProfitPct, 2)}%`, "Masukkan angka custom atau pilih preset:"].join("\n")
     : section === "trail"
-      ? ["📉 TRAILING TP", SEP, `Position: #${index} ${position.pair}`, `Status: ${settings.trailingTakeProfit ? "ACTIVE" : "OFF"}`, `Drop: ${fmt(settings.trailingDropPct, 2)}%`].join("\n")
+      ? ["📉 TRAILING TP", SEP, `Position: #${index} ${position.pair}`, `Status: ${settings.trailingTakeProfit ? "ACTIVE" : "OFF"}`, `Trigger: ${fmt(settings.trailingTriggerPct, 2)}%`, `Drop: ${fmt(settings.trailingDropPct, 2)}%`].join("\n")
       : ["🔁 POSITION STRATEGY", SEP, `Position: #${index} ${position.pair}`, `Current: ${settings.strategy.toUpperCase()}`, "Strategy per-position mengalahkan default global."].join("\n");
   let buttons;
   if (section === "tp") {
     buttons = [
       [5, 10, 15].map((value) => ({ text: `${value}%`, callback_data: `ui:pos_set_tp:${index}:${value}` })),
       [20, 30, 50].map((value) => ({ text: `${value}%`, callback_data: `ui:pos_set_tp:${index}:${value}` })),
+      [{ text: "✏️ Input angka TP", callback_data: `ui:pos_input:${index}:tp` }],
     ];
   } else if (section === "trail") {
-    buttons = [[{ text: settings.trailingTakeProfit ? "⏸ Disable" : "▶️ Enable", callback_data: `ui:pos_toggle_trail:${index}` }]];
+    buttons = [
+      [{ text: "✏️ Input Trigger", callback_data: `ui:pos_input:${index}:trail_trigger` }, { text: "✏️ Input Drop", callback_data: `ui:pos_input:${index}:trail_drop` }],
+      [{ text: settings.trailingTakeProfit ? "⏸ Disable" : "▶️ Enable", callback_data: `ui:pos_toggle_trail:${index}` }],
+    ];
   } else {
     buttons = [
       [{ text: "🔁 FLIPS", callback_data: `ui:pos_set_strategy:${index}:flips` }, { text: "⚪ Manual", callback_data: `ui:pos_set_strategy:${index}:manual` }],
@@ -386,6 +501,7 @@ async function handleCallback(message) {
   if (action === "daily") return render(message, `📅 DAILY BRIEFING\n${SEP}\n${buildDailyBriefing()}`, [[{ text: "⬅️ Reports", callback_data: "ui:reports" }]]);
   if (action === "monthly") return render(message, `📊 MONTHLY SOL RECORDS\n${SEP}\n${buildMonthlySolReport()}`, [[{ text: "⬅️ Reports", callback_data: "ui:reports" }]]);
   if (action === "help") return showHelp(message);
+  if (action === "input") return requestNumberInput(message, parts[2], { backCallback: "ui:settings" });
   if (action === "set") {
     await applySetting(parts[2]);
     return showSettings(message);
@@ -393,6 +509,16 @@ async function handleCallback(message) {
   if (action === "pos_tp") return showPositionSetting(message, parts[2], "tp");
   if (action === "pos_trail") return showPositionSetting(message, parts[2], "trail");
   if (action === "pos_flips") return showPositionSetting(message, parts[2], "strategy");
+  if (action === "pos_input") {
+    const positions = await freshPositions();
+    const position = findPosition(positions, parts[2]);
+    if (!position) return render(message, "❌ Posisi tidak ditemukan.", backRow("ui:positions"));
+    return requestNumberInput(message, parts[3], {
+      positionAddress: position.position,
+      positionIndex: parts[2],
+      backCallback: parts[3].startsWith("trail") ? `ui:pos_trail:${parts[2]}` : `ui:pos_tp:${parts[2]}`,
+    });
+  }
   if (action === "pos_set_tp") {
     const positions = await freshPositions();
     const position = findPosition(positions, parts[2]);
@@ -447,6 +573,7 @@ export async function handleTelegramUpdate(message, controls = {}) {
     }
     const text = String(message?.text || "").trim();
     if (!text) return null;
+    if (await handlePendingNumberInput(message, text)) return null;
     if (text === "/start" || text === "/menu") return showHome(message);
     if (text === "/positions" || text === "/position") return showPositions(message);
     if (text === "/settings") return showSettings(message);

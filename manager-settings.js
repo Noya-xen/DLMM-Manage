@@ -5,7 +5,7 @@ import { loadRecoverableJson, saveJsonAtomic } from "./json-store.js";
 import { log } from "./logger.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SETTINGS_FILE = path.join(__dirname, "bot-settings.json");
+const SETTINGS_FILE = process.env.BOT_SETTINGS_FILE || path.join(__dirname, "bot-settings.json");
 
 function numberOr(value, fallback) {
   const number = Number(value);
