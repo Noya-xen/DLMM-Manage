@@ -1,6 +1,6 @@
 # DLMM Manage
 
-## Instalasi VPS
+## Instalasi 
 
 ```bash
 sudo apt update
