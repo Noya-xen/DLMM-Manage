@@ -56,6 +56,23 @@ export function evaluateFlipsTrigger(position) {
     return { type: "retry", reason: `Retry pending KNT/token add (${status.retries + 1}/${status.maxRetries})` };
   }
 
+  // A previous range attempt may have been marked before the SDK failed while
+  // reading pool metadata. It was not a completed FLIPS action, so re-baseline
+  // it instead of treating the failed attempt as a successful one.
+  if (
+    tracked.flips_range_triggered_at &&
+    !tracked.flips_last_action_at &&
+    !tracked.flips_pending_add &&
+    tracked.flips_last_claim_token_amount == null
+  ) {
+    updateFlipsState(position.position, {
+      flips_range_triggered_at: null,
+      flips_range_baseline_progress: status.rangeProgress,
+      flips_range_baseline_at: new Date().toISOString(),
+    });
+    return null;
+  }
+
   // Manual positions are baselined on first observation. This prevents a
   // position already near the top of its range from triggering FLIPS
   // immediately after the bot adopts it.
