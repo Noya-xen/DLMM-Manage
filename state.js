@@ -133,6 +133,8 @@ export function trackPosition({
     total_fees_claimed_usd: 0,
     rebalance_count: 0,
     flips_range_triggered_at: null,
+    flips_range_baseline_progress: null,
+    flips_range_baseline_at: null,
     flips_last_time_trigger_at: null,
     flips_last_action_at: null,
     flips_last_action_type: null,

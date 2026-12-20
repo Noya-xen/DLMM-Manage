@@ -769,9 +769,11 @@ export async function notifyFlips({ position = null, trigger = "time", triggerRe
     ? claim?.dry_run
       ? "🧪 Claim: DRY RUN — no transaction sent"
       : `✅ Claim: completed${claimedAmount != null ? ` | token +${fmtCloseNumber(claimedAmount, 6)}` : ""}`
-    : claim
+    : retry
+      ? "ℹ️ Claim: not repeated; pending token add is being retried"
+      : claim
       ? `❌ Claim: FAILED (${String(claim.error || "unknown error").slice(0, 160)})`
-      : "ℹ️ Claim: not repeated; pending token add is being retried";
+      : "ℹ️ Claim: not executed";
   const addLine = add?.success
     ? add?.dry_run
       ? "🧪 Add: DRY RUN — no transaction sent"

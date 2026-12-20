@@ -1,4 +1,5 @@
 import fs from "fs";
+import { createRequire } from "module";
 import {
   Connection,
   Keypair,
@@ -101,20 +102,29 @@ let _deriveBinArrayBitmapExtension = null;
 let _isOverflowDefaultBinArrayBitmap = null;
 let _BIN_ARRAY_FEE = null;
 let _BIN_ARRAY_BITMAP_FEE = null;
+const require = createRequire(import.meta.url);
 
 async function getDLMM() {
   if (!_DLMM) {
-    const mod = await import("@meteora-ag/dlmm");
-    _DLMM = mod.default;
+    let mod;
+    try {
+      // The CJS build avoids the directory-import bug in the SDK's ESM build
+      // under Node 22/24 (anchor/dist/cjs/utils/bytes).
+      mod = require("@meteora-ag/dlmm");
+    } catch (cjsError) {
+      log("sdk_warn", `DLMM CJS load failed; trying ESM build: ${cjsError.message}`);
+      mod = await import("@meteora-ag/dlmm");
+    }
+    _DLMM = mod.default || mod;
     _StrategyType = mod.StrategyType;
-    _getBinIdFromPrice = mod.default?.getBinIdFromPrice;
-    _getPriceOfBinByBinId = mod.getPriceOfBinByBinId;
-    _getBinArrayKeysCoverage = mod.getBinArrayKeysCoverage;
-    _getBinArrayIndexesCoverage = mod.getBinArrayIndexesCoverage;
-    _deriveBinArrayBitmapExtension = mod.deriveBinArrayBitmapExtension;
-    _isOverflowDefaultBinArrayBitmap = mod.isOverflowDefaultBinArrayBitmap;
-    _BIN_ARRAY_FEE = mod.BIN_ARRAY_FEE;
-    _BIN_ARRAY_BITMAP_FEE = mod.BIN_ARRAY_BITMAP_FEE;
+    _getBinIdFromPrice = _DLMM.getBinIdFromPrice || mod.getBinIdFromPrice;
+    _getPriceOfBinByBinId = _DLMM.getPriceOfBinByBinId || mod.getPriceOfBinByBinId;
+    _getBinArrayKeysCoverage = _DLMM.getBinArrayKeysCoverage || mod.getBinArrayKeysCoverage;
+    _getBinArrayIndexesCoverage = _DLMM.getBinArrayIndexesCoverage || mod.getBinArrayIndexesCoverage;
+    _deriveBinArrayBitmapExtension = _DLMM.deriveBinArrayBitmapExtension || mod.deriveBinArrayBitmapExtension;
+    _isOverflowDefaultBinArrayBitmap = _DLMM.isOverflowDefaultBinArrayBitmap || mod.isOverflowDefaultBinArrayBitmap;
+    _BIN_ARRAY_FEE = _DLMM.BIN_ARRAY_FEE || mod.BIN_ARRAY_FEE;
+    _BIN_ARRAY_BITMAP_FEE = _DLMM.BIN_ARRAY_BITMAP_FEE || mod.BIN_ARRAY_BITMAP_FEE;
   }
   return {
     DLMM: _DLMM,
