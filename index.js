@@ -6,6 +6,7 @@ import { getMyPositions } from "./tools/dlmm.js";
 import { getTrackedPosition } from "./state.js";
 import { runManagementCycle } from "./manager.js";
 import { evaluateExitRule } from "./exit-rules.js";
+import { executeBotClose } from "./execution.js";
 import { runSwapRecovery } from "./recovery.js";
 import { recordWalletSnapshot } from "./wallet-history.js";
 import { scanExternalWalletActivity } from "./wallet-activity.js";

@@ -1,4 +1,5 @@
 import { Connection, PublicKey } from "@solana/web3.js";
+import { createRequire } from "module";
 import { config } from "../config.js";
 import { log } from "../logger.js";
 import {
@@ -13,10 +14,17 @@ const JUP_SEARCH = "https://datapi.jup.ag/v1/assets/search";
 const METEORA_PNL = "https://dlmm.datapi.meteora.ag/positions";
 
 let _DLMM = null;
+const require = createRequire(import.meta.url);
 async function loadDlmmSdk() {
   if (!_DLMM) {
-    const mod = await import("@meteora-ag/dlmm");
-    _DLMM = mod.default;
+    try {
+      const mod = require("@meteora-ag/dlmm");
+      _DLMM = mod.default || mod;
+    } catch (cjsError) {
+      log("pnl_warn", `DLMM CJS load failed; trying ESM build: ${cjsError.message}`);
+      const mod = await import("@meteora-ag/dlmm");
+      _DLMM = mod.default || mod;
+    }
   }
   return _DLMM;
 }
