@@ -42,8 +42,10 @@ function normalizeRpc(value, heliusApiKey = null) {
 
 const u = readUserConfig();
 const heliusApiKey = nonEmpty(u.heliusApiKey, process.env.HELIUS_API_KEY);
-const mainRpc = normalizeRpc(u.rpcUrl, heliusApiKey) || process.env.RPC_URL || null;
-const pnlRpc = normalizeRpc(u.pnlRpcUrl, heliusApiKey) || mainRpc;
+const configuredMainRpc = nonEmpty(u.rpcUrl, process.env.RPC_URL);
+const configuredPnlRpc = nonEmpty(u.pnlRpcUrl, process.env.PNL_RPC_URL);
+const mainRpc = normalizeRpc(configuredMainRpc, heliusApiKey) || null;
+const pnlRpc = normalizeRpc(configuredPnlRpc, heliusApiKey) || mainRpc;
 
 if (mainRpc) process.env.RPC_URL = mainRpc;
 if (pnlRpc) process.env.PNL_RPC_URL = pnlRpc;
