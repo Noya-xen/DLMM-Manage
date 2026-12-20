@@ -84,11 +84,14 @@ export function evaluateFlipsTrigger(position) {
     return null;
   }
 
-  if (!status.rangeTriggered && status.rangeProgress != null && status.rangeProgress >= status.rangeTriggerPct) {
-    if (Number(tracked.flips_range_baseline_progress) >= Number(status.rangeTriggerPct)) return null;
+  // Range percentage starts near 100% and decreases toward 0% as the active
+  // bin moves from the upper side toward the lower side. Trigger only when it
+  // crosses below the configured threshold (e.g. 50.1% -> 49.9%).
+  if (!status.rangeTriggered && status.rangeProgress != null && status.rangeProgress < status.rangeTriggerPct) {
+    if (Number(tracked.flips_range_baseline_progress) < Number(status.rangeTriggerPct)) return null;
     return {
       type: "range",
-      reason: `FLIPS range trigger: ${status.rangeProgress.toFixed(1)}% >= ${status.rangeTriggerPct}%`,
+      reason: `FLIPS range trigger: ${status.rangeProgress.toFixed(1)}% < ${status.rangeTriggerPct}%`,
     };
   }
 
