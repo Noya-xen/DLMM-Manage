@@ -12,6 +12,7 @@ import {
 
 const JUP_SEARCH = "https://datapi.jup.ag/v1/assets/search";
 const METEORA_PNL = "https://dlmm.datapi.meteora.ag/positions";
+const METEORA_PORTFOLIO = "https://dlmm.datapi.meteora.ag/portfolio/open";
 
 let _DLMM = null;
 const require = createRequire(import.meta.url);
@@ -48,6 +49,29 @@ function maybeNum(value) {
   if (value == null || value === "") return null;
   const n = parseFloat(value);
   return Number.isFinite(n) ? n : null;
+}
+
+// Meteora has used a few naming variants for the fee/TVL metric across
+// portfolio/PnL responses. Keep the normalization in one place so a missing
+// primary field is not silently displayed as 0%.
+export function readFeeTvl24h(value) {
+  const candidates = [
+    value?.feePerTvl24h,
+    value?.fee_per_tvl_24h,
+    value?.feeTvl24h,
+    value?.fee_tvl_24h,
+    value?.feeTvlRatio,
+    value?.fee_tvl_ratio,
+    value?.metrics?.feePerTvl24h,
+    value?.metrics?.fee_per_tvl_24h,
+    value?.stats?.feePerTvl24h,
+    value?.stats?.fee_per_tvl_24h,
+  ];
+  for (const candidate of candidates) {
+    const parsed = maybeNum(candidate);
+    if (parsed != null) return parsed;
+  }
+  return null;
 }
 
 function round(value, decimals = 4) {
@@ -146,6 +170,23 @@ export async function fetchDlmmPnlForPool(poolAddress, walletAddress) {
   }
 }
 
+async function fetchPoolFeeTvlForWallet(walletAddress) {
+  try {
+    const res = await fetch(`${METEORA_PORTFOLIO}?user=${walletAddress}`);
+    if (!res.ok) return {};
+    const data = await res.json();
+    const feesByPool = {};
+    for (const pool of data.pools || []) {
+      const feeTvl = readFeeTvl24h(pool);
+      if (pool.poolAddress && feeTvl != null) feesByPool[pool.poolAddress] = feeTvl;
+    }
+    return feesByPool;
+  } catch (error) {
+    log("pnl_api", `Portfolio yield fallback failed: ${error.message}`);
+    return {};
+  }
+}
+
 async function getJupiterPrices(mints) {
   const list = unique(mints.map((mint) => String(mint).trim()));
   if (!list.length) return {};
@@ -212,7 +253,7 @@ function mapEntries(map) {
   return map instanceof Map ? [...map.entries()] : Object.entries(map || {});
 }
 
-function buildPosition(position, prices, solUsd, meteora, solMode) {
+function buildPosition(position, prices, solUsd, meteora, solMode, poolFeeTvl24h = null) {
   const priceX = position.baseMint ? (prices[position.baseMint] ?? 0) : 0;
   const xHuman = safeNum(position.xRaw) / 10 ** position.decX;
   const yHuman = safeNum(position.yRaw) / 10 ** position.decY;
@@ -230,6 +271,12 @@ function buildPosition(position, prices, solUsd, meteora, solMode) {
   const withdrawalsSol = safeNum(meteora?.allTimeWithdrawals?.total?.sol);
   const claimedUsd = safeNum(meteora?.allTimeFees?.total?.usd);
   const claimedSol = safeNum(meteora?.allTimeFees?.total?.sol);
+  // Prefer the pool-level metric because this is the yield Meteora shows in
+  // the open portfolio. Fall back to the position PnL metric when portfolio
+  // data is unavailable.
+  const feePerTvl24h = poolFeeTvl24h != null
+    ? poolFeeTvl24h
+    : readFeeTvl24h(meteora);
 
   const pnlUsd = balancesUsd + withdrawalsUsd + claimableUsd + claimedUsd - depositsUsd;
   const pnlSol = balancesSol + withdrawalsSol + claimableSol + claimedSol - depositsSol;
@@ -278,7 +325,7 @@ function buildPosition(position, prices, solUsd, meteora, solMode) {
       active_bin: position.active,
       bin_step: null,
       volatility: null,
-      fee_tvl_ratio: meteora?.feePerTvl24h ?? null,
+      fee_tvl_ratio: feePerTvl24h,
       organic_score: null,
       initial_value_usd: depositUsd || null,
       initial_tvl: null,
@@ -320,7 +367,7 @@ function buildPosition(position, prices, solUsd, meteora, solMode) {
     pnl_pct_derived: round(pnlPct, 2),
     pnl_pct_diff: pnlPctDiff != null ? round(pnlPctDiff, 2) : null,
     pnl_pct_suspicious: !!pnlPctSuspicious,
-    fee_per_tvl_24h: meteora ? round(safeNum(meteora.feePerTvl24h), 2) : null,
+    fee_per_tvl_24h: feePerTvl24h != null ? round(feePerTvl24h, 2) : null,
     age_minutes: ageMinutes,
     minutes_out_of_range: minutesOutOfRange(position.position),
     instruction: tracked?.instruction ?? null,
@@ -375,9 +422,10 @@ export async function computePositions(walletAddress) {
     return { wallet: walletAddress, total_positions: 0, positions: [], source: "rpc" };
   }
 
-  const [prices, meteoraByPosition] = await Promise.all([
+  const [prices, meteoraByPosition, poolFeesByPool] = await Promise.all([
     getJupiterPrices([config.tokens.SOL, ...flat.map((position) => position.baseMint)]),
     getMeteoraData(connection, walletAddress, flat),
+    fetchPoolFeeTvlForWallet(walletAddress),
   ]);
   const solUsd = prices[config.tokens.SOL] ?? null;
   const positions = flat.map((position) => buildPosition(
@@ -386,6 +434,7 @@ export async function computePositions(walletAddress) {
     solUsd,
     meteoraByPosition[position.position],
     solMode,
+    poolFeesByPool[position.pool] ?? null,
   ));
   return { wallet: walletAddress, total_positions: positions.length, positions, source: "rpc" };
 }
