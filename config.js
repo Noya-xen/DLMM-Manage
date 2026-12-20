@@ -107,6 +107,13 @@ export const config = {
   api: { url: null, publicApiKey: null, lpAgentRelayEnabled: false },
   hiveMind: { agentId: "manager-local" },
   jupiter: { apiKey: nonEmpty(u.jupiterApiKey, process.env.JUPITER_API_KEY) || "" },
+  flips: {
+    enabled: booleanValue(u.flipsEnabled, false),
+    rangeTriggerPct: Number(u.flipsRangeTriggerPct ?? 50),
+    intervalHours: Number(u.flipsIntervalHours ?? 5),
+    maxRetries: Number(u.flipsMaxRetries ?? 3),
+    applyToExisting: booleanValue(u.flipsApplyToExisting, true),
+  },
   // Compatibility defaults used only by copied low-level SDK helpers.
   screening: {},
   strategy: { strategy: "manual", minBinsBelow: 35, maxBinsBelow: 69, defaultBinsBelow: 35 },
@@ -124,6 +131,8 @@ export function getConfigWarnings() {
     trailingTriggerPct: config.management.trailingTriggerPct,
     trailingDropPct: config.management.trailingDropPct,
     outOfRangePumpWaitMinutes: config.management.outOfRangePumpWaitMinutes,
+    flipsRangeTriggerPct: config.flips.rangeTriggerPct,
+    flipsIntervalHours: config.flips.intervalHours,
   })) {
     if (!Number.isFinite(Number(value)) || Number(value) < 0) warnings.push(`${key} must be a non-negative number`);
   }

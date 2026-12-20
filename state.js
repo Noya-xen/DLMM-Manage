@@ -132,6 +132,14 @@ export function trackPosition({
     last_claim_at: null,
     total_fees_claimed_usd: 0,
     rebalance_count: 0,
+    flips_range_triggered_at: null,
+    flips_last_time_trigger_at: null,
+    flips_last_action_at: null,
+    flips_last_action_type: null,
+    flips_last_claim_token_amount: null,
+    flips_last_added_token_amount: null,
+    flips_pending_add: null,
+    flips_retry_count: 0,
     closed: false,
     closed_at: null,
     notes: [],
@@ -222,6 +230,15 @@ export function recordClaim(position_address, fees_usd) {
   pos.total_fees_claimed_usd = (pos.total_fees_claimed_usd || 0) + (fees_usd || 0);
   pos.notes.push(`Claimed ~$${fees_usd?.toFixed(2) || "?"} fees at ${pos.last_claim_at}`);
   save(state);
+}
+
+export function updateFlipsState(position_address, patch = {}) {
+  const state = load();
+  const pos = state.positions[position_address];
+  if (!pos || pos.closed) return false;
+  Object.assign(pos, patch);
+  save(state);
+  return true;
 }
 
 /**

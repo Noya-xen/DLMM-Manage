@@ -1,14 +1,23 @@
 import { config } from "./config.js";
 import { confirmPeak, updatePnlAndCheckExits } from "./state.js";
+import { getEffectivePositionSettings } from "./manager-settings.js";
 
 function finite(value) {
   const number = Number(value);
   return Number.isFinite(number) ? number : null;
 }
 
-function exitConfig() {
+function exitConfig(position = null) {
+  const effective = getEffectivePositionSettings(position?.position);
   return {
     ...config.management,
+    takeProfitPct: effective.takeProfitPct,
+    trailingTakeProfit: effective.trailingTakeProfit,
+    trailingTriggerPct: effective.trailingTriggerPct,
+    trailingDropPct: effective.trailingDropPct,
+    trailingProfitFloorPct: effective.trailingProfitFloorPct,
+    outOfRangeBinsToClose: effective.outOfRangeBinsToClose,
+    outOfRangePumpWaitMinutes: effective.outOfRangePumpWaitMinutes,
     // These guards are intentionally disabled in the new manager.
     emergencyPnlStopLossPct: null,
     deepRangeLowYieldProfitGuardEnabled: false,
@@ -32,7 +41,7 @@ export function evaluateExitRule(position, { confirmTicks = config.pnl.confirmTi
   const upper = finite(position?.upper_bin);
   const pnl = finite(position?.pnl_pct);
   const pnlValid = !position?.pnl_pct_suspicious && pnl != null;
-  const mgmt = exitConfig();
+  const mgmt = exitConfig(position);
 
   // OOR dump is the highest-priority exit and fires on the first valid range tick.
   if (active != null && lower != null && active < lower) {

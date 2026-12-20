@@ -3,12 +3,15 @@ import { getMyPositions } from "./tools/dlmm.js";
 import { getTrackedPosition } from "./state.js";
 import { evaluateExitRule } from "./exit-rules.js";
 import { executeBotClose, executeBotClaim } from "./execution.js";
+import { executeBotFlips, evaluateFlipsTrigger } from "./flips.js";
+import { getEffectivePositionSettings } from "./manager-settings.js";
 import { recordWalletSnapshot } from "./wallet-history.js";
 import { scanExternalWalletActivity } from "./wallet-activity.js";
 import { sendMessage } from "./telegram.js";
 import { log } from "./logger.js";
 
 let managementBusy = false;
+const SEP = "━━━━━━━━━━━━━━━━━━";
 
 function sortByEntry(a, b) {
   const trackedA = getTrackedPosition(a.position);
@@ -34,11 +37,13 @@ function positionLine(position, action) {
   const status = position.in_range === true ? "🟢 IN" : `🔴 OOR ${position.minutes_out_of_range ?? 0}m`;
   const actionLabel = action.action === "INSTRUCTION" ? "STAY" : action.action;
   const line = [
-    `${position.display_index}. **${position.pair || "Unknown-SOL"}** | entry: ${position.entry_label}`,
-    `   Position: ${position.position.slice(0, 8)}... | Age: ${position.age_minutes ?? "?"}m`,
-    `   Value: ${unit()}${fmt(position.total_value_usd)} | Unclaimed: ${unit()}${fmt(position.unclaimed_fees_usd)}`,
-    `   PnL: ${fmt(position.pnl_pct, 2)}% | Yield: ${fmt(position.fee_per_tvl_24h, 2)}% | ${status} | ${actionLabel}`,
-    `   Range: ${range}`,
+    `${status} #${position.display_index} ${position.pair || "Unknown-SOL"}`,
+    SEP,
+    `📍 Position: ${position.position.slice(0, 8)}... | Age: ${position.age_minutes ?? "?"}m`,
+    `💰 Value: ${unit()}${fmt(position.total_value_usd)} | 💸 Unclaimed: ${unit()}${fmt(position.unclaimed_fees_usd)}`,
+    `📈 PnL: ${fmt(position.pnl_pct, 2)}% | Yield: ${fmt(position.fee_per_tvl_24h, 2)}%`,
+    `📐 Range: ${range}`,
+    `🔔 Action: ${actionLabel}`,
   ];
   if (action.reason) line.push(`   Reason: ${action.reason}`);
   return line.join("\n");
@@ -83,13 +88,19 @@ export async function runManagementCycle({ silent = false } = {}) {
       const exit = evaluateExitRule(position);
       if (exit) {
         actions.push({ position, action: "CLOSE", reason: exit.reason, signal: exit.signal, urgent: exit.urgent });
-      } else if (
-        config.management.autoClaimEnabled &&
-        Number(position.unclaimed_fees_usd) >= config.management.minClaimAmount
-      ) {
-        actions.push({ position, action: "CLAIM", reason: `Unclaimed fees ${unit()}${fmt(position.unclaimed_fees_usd)} >= ${unit()}${fmt(config.management.minClaimAmount)}` });
       } else {
-        actions.push({ position, action: "STAY" });
+        const flips = evaluateFlipsTrigger(position);
+        if (flips) {
+          actions.push({ position, action: "FLIPS", reason: flips.reason, trigger: flips });
+        } else if (
+          getEffectivePositionSettings(position.position).strategy !== "flips" &&
+          config.management.autoClaimEnabled &&
+          Number(position.unclaimed_fees_usd) >= config.management.minClaimAmount
+        ) {
+          actions.push({ position, action: "CLAIM", reason: `Unclaimed fees ${unit()}${fmt(position.unclaimed_fees_usd)} >= ${unit()}${fmt(config.management.minClaimAmount)}` });
+        } else {
+          actions.push({ position, action: "STAY" });
+        }
       }
     }
 
@@ -100,6 +111,9 @@ export async function runManagementCycle({ silent = false } = {}) {
         executionResults.push({ ...entry, result });
       } else if (entry.action === "CLAIM") {
         const result = await executeBotClaim(entry.position);
+        executionResults.push({ ...entry, result });
+      } else if (entry.action === "FLIPS") {
+        const result = await executeBotFlips(entry.position, entry.trigger);
         executionResults.push({ ...entry, result });
       } else {
         executionResults.push(entry);
@@ -113,6 +127,8 @@ export async function runManagementCycle({ silent = false } = {}) {
           ? entry.result?.success ? "executed" : `failed: ${entry.result?.error || "unknown"}`
           : entry.action === "CLAIM"
             ? entry.result?.success ? "claimed; token retained in wallet" : `claim failed: ${entry.result?.error || "unknown"}`
+            : entry.action === "FLIPS"
+              ? entry.result?.success ? "claim + curve add completed" : `FLIPS failed: ${entry.result?.error || "unknown"}`
             : null
       ),
     }));

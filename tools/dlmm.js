@@ -1948,6 +1948,81 @@ export async function claimFees({ position_address }) {
   }
 }
 
+export async function getExistingPositionMints({ position_address }) {
+  const wallet = getWallet();
+  const poolAddress = await lookupPoolForPosition(normalizeMint(position_address), wallet.publicKey.toString());
+  const pool = await getPool(poolAddress);
+  return {
+    pool: poolAddress.toString(),
+    tokenXMint: pool.lbPair.tokenXMint.toString(),
+    tokenYMint: pool.lbPair.tokenYMint.toString(),
+  };
+}
+
+export async function addTokenLiquidityToExistingPosition({ position_address, token_mint, amount, slippageBps = 500 }) {
+  const positionAddress = normalizeMint(position_address);
+  const tokenMint = normalizeMint(token_mint);
+  const numericAmount = Number(amount);
+  if (!positionAddress || !tokenMint || !(numericAmount > 0)) {
+    return { success: false, error: "Position, token mint, and positive amount are required" };
+  }
+  if (tokenMint === SOL_MINT) {
+    return { success: false, error: "FLIPS only adds the non-SOL fee token" };
+  }
+  if (process.env.DRY_RUN === "true") {
+    return { success: true, dry_run: true, would_add: { position: positionAddress, token_mint: tokenMint, amount: numericAmount, strategy: "curve" } };
+  }
+
+  const wallet = getWallet();
+  const poolAddress = await lookupPoolForPosition(positionAddress, wallet.publicKey.toString());
+  const pool = await getPool(poolAddress);
+  const tokenXMint = pool.lbPair.tokenXMint.toString();
+  const tokenYMint = pool.lbPair.tokenYMint.toString();
+  const isTokenX = tokenMint === tokenXMint;
+  const isTokenY = tokenMint === tokenYMint;
+  if (!isTokenX && !isTokenY) throw new Error("Fee token is not part of the position pool");
+
+  const positionData = await pool.getPosition(new PublicKey(positionAddress));
+  const processed = positionData?.positionData;
+  const minBinId = Number(processed?.lowerBinId);
+  const maxBinId = Number(processed?.upperBinId);
+  if (!Number.isInteger(minBinId) || !Number.isInteger(maxBinId) || maxBinId < minBinId) {
+    throw new Error("Existing position range is unavailable");
+  }
+
+  const mintInfo = await getConnection().getParsedAccountInfo(new PublicKey(tokenMint));
+  const decimals = Number(mintInfo.value?.data?.parsed?.info?.decimals ?? 9);
+  const rawAmount = new BN(Math.floor(numericAmount * (10 ** decimals)));
+  if (!rawAmount.gt(new BN(0))) return { success: false, error: "Fee amount is below token precision" };
+
+  const { StrategyType } = await getDLMM();
+  const tx = await pool.addLiquidityByStrategy({
+    positionPubKey: new PublicKey(positionAddress),
+    user: wallet.publicKey,
+    totalXAmount: isTokenX ? rawAmount : new BN(0),
+    totalYAmount: isTokenY ? rawAmount : new BN(0),
+    strategy: {
+      minBinId,
+      maxBinId,
+      strategyType: StrategyType.Curve,
+      singleSidedX: isTokenX,
+    },
+    slippage: Math.max(0.1, Number(slippageBps) / 100),
+  });
+  const txHash = await sendAndConfirmTransaction(getConnection(), tx, [wallet]);
+  _positionsCacheAt = 0;
+  return {
+    success: true,
+    tx: txHash,
+    txs: [txHash],
+    position: positionAddress,
+    token_mint: tokenMint,
+    amount: numericAmount,
+    range: { min: minBinId, max: maxBinId },
+    strategy: "curve",
+  };
+}
+
 // ─── Close Position ────────────────────────────────────────────
 async function recordPerformanceFromSnapshot({ tracked, snapshot, positionAddress, poolAddress, poolName, baseMint, reason }) {
   const deployedAt = tracked?.deployed_at || snapshot?.deployed_at || null;

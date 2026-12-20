@@ -6,6 +6,7 @@ wallet-sol-history.json
 wallet-activity.json
 swap-recovery.json
 telegram-outbox.json
+bot-settings.json
 logs/
 node_modules/
 *.corrupt-*

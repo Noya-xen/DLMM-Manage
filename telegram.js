@@ -762,6 +762,40 @@ export async function notifySwap({ inputSymbol, outputSymbol, amountIn, amountOu
   );
 }
 
+export async function notifyFlips({ position = null, trigger = "time", triggerReason = "FLIPS trigger", claim = null, add = null, retry = false, claimedAmount = null }) {
+  const pair = position?.pair || position?.pool || position?.position?.slice(0, 8) || "position";
+  const number = position?.display_index != null ? `#${position.display_index} ` : "";
+  const claimLine = claim?.success
+    ? claim?.dry_run
+      ? "🧪 Claim: DRY RUN — no transaction sent"
+      : `✅ Claim: completed${claimedAmount != null ? ` | token +${fmtCloseNumber(claimedAmount, 6)}` : ""}`
+    : claim
+      ? `❌ Claim: FAILED (${String(claim.error || "unknown error").slice(0, 160)})`
+      : "ℹ️ Claim: not repeated; pending token add is being retried";
+  const addLine = add?.success
+    ? add?.dry_run
+      ? "🧪 Add: DRY RUN — no transaction sent"
+      : add?.skipped
+        ? `ℹ️ Add: ${add.reason || "no non-SOL token received"}`
+        : `✅ Add: ${fmtCloseNumber(add.amount ?? claimedAmount, 6)} token added with CURVE`
+    : add
+      ? `❌ Add: FAILED (${String(add.error || "unknown error").slice(0, 160)})`
+      : "ℹ️ Add: waiting";
+  const retryLine = retry || add?.recovery_required
+    ? `\n🔁 Retry: ${add?.attempts ?? add?.attempt ?? "?"}/${add?.attempts ?? "3"}${add?.recovery_required ? " — limit reached, manual recovery required" : ""}`
+    : "";
+  return sendHTML(
+    `🔁 <b>FLIPS ${add?.success ? "EXECUTED" : add?.recovery_required ? "RECOVERY REQUIRED" : "STATUS"}</b>\n` +
+    `Position: <b>${number}${pair}</b>\n` +
+    `Trigger: <b>${String(trigger).toUpperCase()}</b> — ${triggerReason}\n` +
+    `${claimLine}\n` +
+    `${addLine}\n` +
+    `💼 SOL fee: retained in wallet\n` +
+    `📍 Position: unchanged` +
+    retryLine,
+  );
+}
+
 export async function notifyOutOfRange({ pair, minutesOOR }) {
   if (hasActiveLiveMessage()) return;
   await sendHTML(

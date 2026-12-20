@@ -26,5 +26,10 @@
   "outOfRangeWaitMinutes": 30,
   "outOfRangePumpWaitMinutes": 30,
   "closeSlippageBps": 500,
-  "residualDustUsdThreshold": 0.05
+  "residualDustUsdThreshold": 0.05,
+  "flipsEnabled": false,
+  "flipsRangeTriggerPct": 50,
+  "flipsIntervalHours": 5,
+  "flipsMaxRetries": 3,
+  "flipsApplyToExisting": true
 }
