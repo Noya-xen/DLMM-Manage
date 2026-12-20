@@ -3,7 +3,7 @@ import { getMyPositions } from "./tools/dlmm.js";
 import { getTrackedPosition } from "./state.js";
 import { evaluateExitRule } from "./exit-rules.js";
 import { executeBotClose, executeBotClaim } from "./execution.js";
-import { executeBotFlips, evaluateFlipsTrigger } from "./flips.js";
+import { executeBotFlips, evaluateFlipsTrigger, getRangeProgress } from "./flips.js";
 import { getEffectivePositionSettings } from "./manager-settings.js";
 import { recordWalletSnapshot } from "./wallet-history.js";
 import { scanExternalWalletActivity } from "./wallet-activity.js";
@@ -36,13 +36,15 @@ function positionLine(position, action) {
     : "range unavailable";
   const status = position.in_range === true ? "🟢 IN" : `🔴 OOR ${position.minutes_out_of_range ?? 0}m`;
   const actionLabel = action.action === "INSTRUCTION" ? "STAY" : action.action;
+  const progress = getRangeProgress(position);
+  const progressLabel = progress == null ? "?" : `${progress.toFixed(1)}%`;
   const line = [
     `${status} #${position.display_index} ${position.pair || "Unknown-SOL"}`,
     SEP,
     `📍 Position: ${position.position.slice(0, 8)}... | Age: ${position.age_minutes ?? "?"}m`,
     `💰 Value: ${unit()}${fmt(position.total_value_usd)} | 💸 Unclaimed: ${unit()}${fmt(position.unclaimed_fees_usd)}`,
     `📈 PnL: ${fmt(position.pnl_pct, 2)}% | Yield: ${fmt(position.fee_per_tvl_24h, 2)}%`,
-    `📐 Range: ${range}`,
+    `📏 Range: ${range} | ${progressLabel}`,
     `🔔 Action: ${actionLabel}`,
   ];
   if (action.reason) line.push(`   Reason: ${action.reason}`);

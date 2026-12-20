@@ -135,7 +135,7 @@ function positionCard(position, index = position.display_index, includeActions =
     `💰 Value: ${unit()}${fmt(position.total_value_usd)}`,
     `💸 Unclaimed: ${unit()}${fmt(position.unclaimed_fees_usd)}`,
     `📈 PnL: ${fmt(position.pnl_pct, 2)}% | Yield: ${fmt(position.fee_per_tvl_24h, 2)}%`,
-    `📐 Range: ${range} | Active: ${position.active_bin ?? "?"}`,
+    `📏 Range: ${range} | Active: ${position.active_bin ?? "?"} | ${flips.rangeProgress == null ? "?" : `${fmt(flips.rangeProgress, 1)}%`}`,
     `🎯 TP: ${fmt(settings.takeProfitPct, 2)}% | 📉 Trail: ${settings.trailingTakeProfit ? `${fmt(settings.trailingDropPct, 2)}%` : "OFF"}`,
     `🔁 Strategy: ${settings.strategy.toUpperCase()}`,
   ];
@@ -210,9 +210,9 @@ function settingsButtons() {
     [{ text: `🎯 TP: ${fmt(global.takeProfitPct, 2)}%`, callback_data: "ui:input:tp" }],
     [{ text: `📉 Trigger: ${fmt(global.trailingTriggerPct, 2)}%`, callback_data: "ui:input:trail_trigger" }, { text: `📉 Drop: ${fmt(global.trailingDropPct, 2)}%`, callback_data: "ui:input:trail_drop" }],
     [{ text: global.trailingTakeProfit ? "⏸ Disable Trailing" : "▶️ Enable Trailing", callback_data: "ui:set:trail_toggle" }],
-    [{ text: `🔺 OOR bins: ${global.outOfRangeBinsToClose}`, callback_data: "ui:input:oor_bins" }, { text: `⏱ OOR wait: ${global.outOfRangePumpWaitMinutes}m`, callback_data: "ui:input:oor_wait" }],
+    [{ text: `📏 OOR bins: ${global.outOfRangeBinsToClose}`, callback_data: "ui:input:oor_bins" }, { text: `⏱ OOR wait: ${global.outOfRangePumpWaitMinutes}m`, callback_data: "ui:input:oor_wait" }],
     [{ text: "🔁 Toggle FLIPS", callback_data: "ui:set:flips_toggle" }],
-    [{ text: `📐 Range: ${fmt(global.flips.rangeTriggerPct, 1)}%`, callback_data: "ui:input:range" }, { text: `⏰ Time: ${fmt(global.flips.intervalHours, 2)}h`, callback_data: "ui:input:time" }],
+    [{ text: `📏 Range: ${fmt(global.flips.rangeTriggerPct, 1)}%`, callback_data: "ui:input:range" }, { text: `⏰ Time: ${fmt(global.flips.intervalHours, 2)}h`, callback_data: "ui:input:time" }],
     [{ text: "⬅️ Back", callback_data: "ui:home" }],
   ];
 }
@@ -362,7 +362,7 @@ async function showFlips(message) {
     "Exit OOR/TP/Trailing: selalu lebih prioritas.",
     SEP,
   ].join("\n"), [
-    [{ text: `📐 Set Range (${fmt(global.flips.rangeTriggerPct, 1)}%)`, callback_data: "ui:input:range" }],
+    [{ text: `📏 Set Range (${fmt(global.flips.rangeTriggerPct, 1)}%)`, callback_data: "ui:input:range" }],
     [{ text: `⏰ Set Time (${fmt(global.flips.intervalHours, 2)}h)`, callback_data: "ui:input:time" }],
     [{ text: global.flips.enabled ? "⏸ Disable" : "▶️ Activate", callback_data: "ui:set:flips_toggle" }],
     [{ text: "⬅️ Back", callback_data: "ui:strategy" }],
