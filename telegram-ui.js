@@ -498,8 +498,8 @@ async function handleCallback(message) {
   }
   if (action === "balance") return showBalance(message);
   if (action === "reports") return showReports(message);
-  if (action === "daily") return render(message, `📅 DAILY BRIEFING\n${SEP}\n${buildDailyBriefing()}`, [[{ text: "⬅️ Reports", callback_data: "ui:reports" }]]);
-  if (action === "monthly") return render(message, `📊 MONTHLY SOL RECORDS\n${SEP}\n${buildMonthlySolReport()}`, [[{ text: "⬅️ Reports", callback_data: "ui:reports" }]]);
+  if (action === "daily") return render(message, buildDailyBriefing(), [[{ text: "⬅️ Reports", callback_data: "ui:reports" }]]);
+  if (action === "monthly") return render(message, buildMonthlySolReport(), [[{ text: "⬅️ Reports", callback_data: "ui:reports" }]]);
   if (action === "help") return showHelp(message);
   if (action === "input") return requestNumberInput(message, parts[2], { backCallback: "ui:settings" });
   if (action === "set") {
@@ -585,8 +585,8 @@ export async function handleTelegramUpdate(message, controls = {}) {
     if (text === "/status") return showHome(message);
     if (text === "/rules") return showSettings(message);
     if (text === "/config") return sendMessage(JSON.stringify(getManagerSettings(), null, 2));
-    if (text === "/briefing") return sendMessage(`📅 DAILY BRIEFING\n${SEP}\n${buildDailyBriefing()}`);
-    if (text === "/solreport") return sendMessage(`📊 MONTHLY SOL RECORDS\n${SEP}\n${buildMonthlySolReport()}`);
+    if (text === "/briefing") return sendMessage(buildDailyBriefing());
+    if (text === "/solreport") return sendMessage(buildMonthlySolReport());
     if (text === "/sync") {
       await sendMessage("🔄 Running management cycle...");
       await runManagementCycle();

@@ -171,6 +171,13 @@ export async function executeBotFlips(position, trigger) {
     return result;
   }
 
+  await notifyFlips({
+    position,
+    trigger: triggerType,
+    triggerReason,
+    phase: "triggered",
+  });
+
   let mints;
   try {
     mints = await getExistingPositionMints({ position_address: position.position });

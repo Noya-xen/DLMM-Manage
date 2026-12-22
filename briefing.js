@@ -1,3 +1,4 @@
+import { config } from "./config.js";
 import { getAllPerformanceRecords } from "./lessons.js";
 import { getDailyWalletRecords, jakartaDateKey, jakartaMonthKey } from "./wallet-history.js";
 import { getExternalActivity } from "./wallet-activity.js";
@@ -20,6 +21,19 @@ function monthLabel(month) {
 
 function recordDate(record) {
   return record.recorded_at ? jakartaDateKey(new Date(record.recorded_at)) : null;
+}
+
+function shortDay(day) {
+  const date = new Date(`${day}T00:00:00Z`);
+  return new Intl.DateTimeFormat("id-ID", {
+    timeZone: "UTC",
+    day: "2-digit",
+    month: "short",
+  }).format(date).replace(".", "");
+}
+
+function solOrUnknown(value) {
+  return value == null ? "?" : sol(value);
 }
 
 function closeRecordsForMonth(month) {
@@ -95,37 +109,78 @@ export function buildMonthlySolReport(date = new Date()) {
     for (const [mint, amount] of row.tokenMap.entries()) tokenTotals.set(mint, (tokenTotals.get(mint) || 0) + amount);
   }
 
-  const lines = [`Monthly SOL Records - ${monthLabel(month)}`, "", "Date | Close PnL | SOL awal → akhir | Δ wallet | External SOL"]; 
+  const lines = [
+    "📅 MONTHLY SOL RECORDS",
+    monthLabel(month),
+    "━━━━━━━━━━━━━━━━━━",
+    "",
+    "Date | Close PnL | Wallet Δ",
+  ];
   for (const row of daily) {
-    const wallet = row.openingSol == null ? "? → ?" : `◎${row.openingSol.toFixed(4)} → ◎${row.closingSol.toFixed(4)}`;
     const growth = row.walletGrowth == null ? "?" : sol(row.walletGrowth);
-    const externalText = `${row.externalIn >= 0 ? "+" : ""}${row.externalIn.toFixed(4)} / ${row.externalOut.toFixed(4)}`;
-    lines.push(`${row.day}${row.partial ? "*" : ""} | ${sol(row.closePnl)} | ${wallet} | ${growth} | ◎${externalText}`);
+    lines.push(`${shortDay(row.day)}${row.partial ? "*" : ""} | ${sol(row.closePnl)} | ${growth}`);
   }
+  const expectedWalletGrowth = totalClosePnl + totalExternalIn + totalExternalOut;
   lines.push(
     "",
-    `Total close PnL: ${sol(totalClosePnl)}`,
-    `Total wallet growth: ${sol(totalWalletGrowth)}`,
-    `External inflow: ${sol(totalExternalIn)}`,
-    `External outflow: ${sol(totalExternalOut)}`,
-    `Reconciliation difference: ${sol(reconciliation)}`,
+    `💰 Total close PnL: ${sol(totalClosePnl)}`,
+    `👛 Total wallet growth: ${sol(totalWalletGrowth)}`,
+    `🌐 External inflow: ${sol(totalExternalIn)}`,
+    `🌐 External outflow: ${sol(totalExternalOut)}`,
+    `🌐 External net: ${sol(totalExternalIn + totalExternalOut)}`,
+    `📌 Expected wallet Δ: ${sol(expectedWalletGrowth)}`,
+    `📌 Reconciliation difference: ${sol(reconciliation)}`,
   );
   if (tokenTotals.size) {
-    lines.push("", "External token activity:");
+    lines.push("", "🔎 External token activity:");
     for (const [mint, amount] of tokenTotals.entries()) {
-      lines.push(`${mint.slice(0, 8)}...: ${amount >= 0 ? "+" : ""}${amount}`);
+      lines.push(`${mint.slice(0, 8)}...: ${amount >= 0 ? "+" : ""}${number(amount).toFixed(6).replace(/\.?0+$/, "")}`);
     }
   }
-  lines.push("", "* Partial day: wallet snapshot coverage is incomplete.");
+  if (daily.some((row) => row.partial)) {
+    lines.push("", "* Partial day: wallet snapshot coverage is incomplete.");
+  }
   return lines.join("\n");
 }
 
 export function buildDailyBriefing(date = new Date()) {
   const day = jakartaDateKey(date);
   const month = day.slice(0, 7);
-  const report = buildMonthlySolReport(date);
+  const wallet = getDailyWalletRecords({ month }).find((row) => row.date === day) || null;
+  const externalEvents = getExternalActivity({ month }).filter((event) => event.date_wib === day);
+  const external = externalSummaryForDay(externalEvents);
   const closePnl = closeRecordsForMonth(month)
     .filter((record) => recordDate(record) === day)
     .reduce((sum, record) => sum + number(record.pnl_sol), 0);
-  return [`Daily SOL Briefing - ${day}`, `Close PnL today: ${sol(closePnl)}`, "", report].join("\n");
+  const externalNet = external.solIn + external.solOut;
+  const expectedWalletGrowth = closePnl + externalNet;
+  const actualWalletGrowth = wallet?.wallet_growth_sol ?? null;
+  const reconciliation = actualWalletGrowth == null
+    ? null
+    : number(actualWalletGrowth) - expectedWalletGrowth;
+  const lines = [
+    "📊 DAILY SOL BRIEFING",
+    `${day} | ${String(config.schedule.briefingHourWIB).padStart(2, "0")}:00 WIB`,
+    "━━━━━━━━━━━━━━━━━━",
+    "",
+    "💰 CLOSED LP PnL",
+    sol(closePnl),
+    "",
+    "👛 WALLET SOL",
+    `Awal:  ${wallet?.opening_sol == null ? "?" : sol(wallet.opening_sol)}`,
+    `Akhir: ${wallet?.closing_sol == null ? "?" : sol(wallet.closing_sol)}`,
+    `Perubahan: ${solOrUnknown(actualWalletGrowth)}`,
+    "",
+    "🌐 EXTERNAL WALLET FLOW",
+    `Masuk:  ${sol(external.solIn)}`,
+    `Keluar: ${sol(external.solOut)}`,
+    `Net:    ${sol(externalNet)}`,
+    "",
+    "📌 RECONCILIATION",
+    `Expected wallet Δ: ${sol(expectedWalletGrowth)}`,
+    `Actual wallet Δ:   ${solOrUnknown(actualWalletGrowth)}`,
+    `Difference:        ${solOrUnknown(reconciliation)}`,
+  ];
+  if (wallet?.partial_day) lines.push("", "* Partial day: wallet snapshot coverage is incomplete.");
+  return lines.join("\n");
 }

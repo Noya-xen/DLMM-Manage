@@ -762,34 +762,73 @@ export async function notifySwap({ inputSymbol, outputSymbol, amountIn, amountOu
   );
 }
 
-export async function notifyFlips({ position = null, trigger = "time", triggerReason = "FLIPS trigger", claim = null, add = null, retry = false, claimedAmount = null }) {
+export async function notifyFlips({ position = null, trigger = "time", triggerReason = "FLIPS trigger", claim = null, add = null, retry = false, claimedAmount = null, phase = "result" }) {
   const pair = position?.pair || position?.pool || position?.position?.slice(0, 8) || "position";
   const number = position?.display_index != null ? `#${position.display_index} ` : "";
+  const safe = (value) => String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+  const active = Number(position?.active_bin);
+  const lower = Number(position?.lower_bin);
+  const upper = Number(position?.upper_bin);
+  const rangeProgress = Number.isFinite(active) && Number.isFinite(lower) && Number.isFinite(upper) && upper > lower
+    ? Math.max(0, Math.min(100, ((active - lower) / (upper - lower)) * 100))
+    : null;
+  const rangeLine = rangeProgress == null
+    ? "📏 Range: unavailable"
+    : `📏 Range: ${lower} → ${upper} | active ${active} | ${rangeProgress.toFixed(1)}%`;
+  if (phase === "triggered") {
+    return sendHTML(
+      `🔁 <b>FLIPS TRIGGERED</b>\n` +
+      `Position: <b>${number}${safe(pair)}</b>\n` +
+      `🎯 Trigger: <b>${safe(String(trigger).toUpperCase())}</b> — ${safe(triggerReason)}\n` +
+      `${rangeLine}\n` +
+      `💰 Unclaimed fee: ${position?.unclaimed_fees_usd != null ? `◎${fmtCloseNumber(position.unclaimed_fees_usd, 6)}` : "?"}\n` +
+      "⚙️ Action: claim seluruh fee → add token non-SOL → CURVE\n" +
+      "🔒 OOR exit tetap lebih prioritas\n" +
+      "📍 Position: tetap terbuka\n" +
+      "⏳ Status: PROCESSING",
+    );
+  }
   const claimLine = claim?.success
     ? claim?.dry_run
       ? "🧪 Claim: DRY RUN — no transaction sent"
       : `✅ Claim: completed${claimedAmount != null ? ` | token +${fmtCloseNumber(claimedAmount, 6)}` : ""}`
+    : claim?.dry_run
+      ? "🧪 Claim: DRY RUN — no transaction sent"
     : retry
       ? "ℹ️ Claim: not repeated; pending token add is being retried"
       : claim
-      ? `❌ Claim: FAILED (${String(claim.error || "unknown error").slice(0, 160)})`
+      ? `❌ Claim: FAILED (${safe(String(claim.error || "unknown error").slice(0, 160))})`
       : "ℹ️ Claim: not executed";
+  const addMint = add?.token_mint ? ` (${safe(String(add.token_mint).slice(0, 8))}...)` : "";
   const addLine = add?.success
     ? add?.dry_run
       ? "🧪 Add: DRY RUN — no transaction sent"
       : add?.skipped
         ? `ℹ️ Add: ${add.reason || "no non-SOL token received"}`
-        : `✅ Add: ${fmtCloseNumber(add.amount ?? claimedAmount, 6)} token added with CURVE`
+        : `✅ Add: ${fmtCloseNumber(add.amount ?? claimedAmount, 6)} token${addMint} added with CURVE`
     : add
-      ? `❌ Add: FAILED (${String(add.error || "unknown error").slice(0, 160)})`
+      ? `❌ Add: FAILED (${safe(String(add.error || "unknown error").slice(0, 160))})`
       : "ℹ️ Add: waiting";
   const retryLine = retry || add?.recovery_required
     ? `\n🔁 Retry: ${add?.attempts ?? add?.attempt ?? "?"}/${add?.attempts ?? "3"}${add?.recovery_required ? " — limit reached, manual recovery required" : ""}`
     : "";
+  const title = add?.recovery_required
+    ? "FLIPS RECOVERY REQUIRED"
+    : add?.success || add?.skipped
+      ? "FLIPS COMPLETED"
+      : claim?.success || retry
+        ? "FLIPS STATUS"
+        : "FLIPS FAILED";
   return sendHTML(
-    `🔁 <b>FLIPS ${add?.success ? "EXECUTED" : add?.recovery_required ? "RECOVERY REQUIRED" : "STATUS"}</b>\n` +
-    `Position: <b>${number}${pair}</b>\n` +
-    `Trigger: <b>${String(trigger).toUpperCase()}</b> — ${triggerReason}\n` +
+    `🔁 <b>${title}</b>\n` +
+    `Position: <b>${number}${safe(pair)}</b>\n` +
+    `🎯 Trigger: <b>${safe(String(trigger).toUpperCase())}</b> — ${safe(triggerReason)}\n` +
+    `${rangeLine}\n` +
+    `💰 Unclaimed fee: ${position?.unclaimed_fees_usd != null ? `◎${fmtCloseNumber(position.unclaimed_fees_usd, 6)}` : "?"}\n` +
+    `⚙️ Action: claim fee → add token → CURVE\n` +
     `${claimLine}\n` +
     `${addLine}\n` +
     `💼 SOL fee: retained in wallet\n` +
