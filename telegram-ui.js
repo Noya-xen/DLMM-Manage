@@ -488,10 +488,15 @@ async function handleCallback(message) {
   if (action === "settings") return showSettings(message);
   if (action === "strategy") return showStrategy(message);
   if (action === "flips") return showFlips(message);
-  if (action === "close") {
-    if (parts[2] === "ask") return showCloseConfirmation(message, parts[3]);
-    if (parts[2] === "yes") {
-      const result = await closeTarget(parts[3]);
+  if (action === "close" || action === "close_ask" || action === "close_yes") {
+    // Current buttons use ui:close_ask:<target> and ui:close_yes:<target>.
+    // Keep accepting the older ui:close:ask:<target> format as well.
+    const isAsk = action === "close_ask" || parts[2] === "ask";
+    const isYes = action === "close_yes" || parts[2] === "yes";
+    const target = action === "close_ask" || action === "close_yes" ? parts[2] : parts[3];
+    if (isAsk) return showCloseConfirmation(message, target);
+    if (isYes) {
+      const result = await closeTarget(target);
       return render(message, result, [[{ text: "📊 Positions", callback_data: "ui:positions" }], [{ text: "⬅️ Main Menu", callback_data: "ui:home" }]]);
     }
     return showClose(message);
