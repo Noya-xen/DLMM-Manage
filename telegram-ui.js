@@ -455,7 +455,16 @@ async function showBalance(message) {
 }
 
 async function showReports(message) {
-  return render(message, ["📈 REPORTS", SEP, "Pilih laporan:", "", "📅 Daily briefing berdasarkan PnL close dan perubahan wallet SOL.", "📊 Monthly SOL Records berdasarkan data close dan pertumbuhan wallet.", SEP].join("\n"), [[{ text: "📅 Daily Briefing", callback_data: "ui:daily" }], [{ text: "📊 Monthly SOL Records", callback_data: "ui:monthly" }], [{ text: "⬅️ Back", callback_data: "ui:home" }]]);
+  return render(message, [
+    "📈 REPORTS", SEP,
+    "💰 PnL posisi yang sudah ditutup",
+    "👛 Perubahan saldo SOL dari snapshot pertama hingga terbaru",
+    "", "Pilih periode harian atau bulanan (WIB).", SEP,
+  ].join("\n"), [
+    [{ text: "📅 Daily Briefing", callback_data: "ui:daily" }],
+    [{ text: "📊 Monthly SOL Records", callback_data: "ui:monthly" }],
+    [{ text: "⬅️ Back", callback_data: "ui:home" }],
+  ]);
 }
 
 async function showHelp(message) {

@@ -25,7 +25,7 @@ function field(name) {
 
 // Preserve the existing runtime overrides for non-secret options.
 for (const key of ["DRY_RUN", "LOG_LEVEL", "STATE_FILE", "BOT_SETTINGS_FILE", "PERFORMANCE_FILE",
-  "WALLET_HISTORY_FILE", "WALLET_ACTIVITY_FILE", "SWAP_RECOVERY_FILE"]) {
+  "WALLET_HISTORY_FILE", "SWAP_RECOVERY_FILE"]) {
   if (field(key)) process.env[key] ??= field(key);
 }
 

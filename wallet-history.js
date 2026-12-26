@@ -54,13 +54,18 @@ function normalizeTokens(tokens) {
   })).filter((token) => token.mint);
 }
 
+function validBalance(value) {
+  return (typeof value === "number" || (typeof value === "string" && value.trim() !== ""))
+    && Number.isFinite(Number(value)) && Number(value) >= 0;
+}
+
 export async function recordWalletSnapshot(reason = "scheduled") {
   const wallet = await getWalletBalances({ force: true });
   if (wallet?.error || !wallet?.wallet) {
     throw new Error(`Wallet balance unavailable: ${wallet?.error || "wallet is not configured"}`);
   }
-  const sol = Number(wallet?.sol);
-  if (!Number.isFinite(sol)) throw new Error(`Wallet SOL balance unavailable: ${wallet?.error || "unknown error"}`);
+  if (!validBalance(wallet.sol)) throw new Error("Wallet SOL balance unavailable");
+  const sol = Number(wallet.sol);
 
   const now = new Date();
   const snapshot = {
@@ -84,6 +89,7 @@ export async function recordWalletSnapshot(reason = "scheduled") {
 
 export function getWalletSnapshots({ month = null, date = null } = {}) {
   return loadHistory().snapshots.filter((snapshot) => {
+    if (!snapshot?.date_wib || !validBalance(snapshot.sol) || !Number.isFinite(Date.parse(snapshot.at))) return false;
     if (month && snapshot.month_wib !== month) return false;
     if (date && snapshot.date_wib !== date) return false;
     return true;
@@ -101,15 +107,16 @@ export function getDailyWalletRecords({ month = jakartaMonthKey() } = {}) {
     rows.sort((a, b) => new Date(a.at) - new Date(b.at));
     const first = rows[0];
     const last = rows.at(-1);
+    const partial = Date.parse(first.at) === Date.parse(last.at);
     return {
       date,
       first_at: first.at,
       last_at: last.at,
       opening_sol: Number(first.sol),
       closing_sol: Number(last.sol),
-      wallet_growth_sol: Number((last.sol - first.sol).toFixed(9)),
+      wallet_growth_sol: partial ? null : Number((last.sol - first.sol).toFixed(9)),
       snapshot_count: rows.length,
-      partial_day: rows.length < 2,
+      partial_day: partial,
     };
   });
 }

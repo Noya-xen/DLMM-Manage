@@ -6,7 +6,6 @@ import { executeBotClose, executeBotClaim } from "./execution.js";
 import { executeBotFlips, evaluateFlipsTrigger, getRangeProgress } from "./flips.js";
 import { getEffectivePositionSettings } from "./manager-settings.js";
 import { recordWalletSnapshot } from "./wallet-history.js";
-import { scanExternalWalletActivity } from "./wallet-activity.js";
 import { sendMessage } from "./telegram.js";
 import { log } from "./logger.js";
 
@@ -84,7 +83,6 @@ export async function runManagementCycle({ silent = false } = {}) {
   try {
     const positions = await getFreshPositions();
     await recordWalletSnapshot("management-cycle").catch((error) => log("wallet_history_warn", error.message));
-    await scanExternalWalletActivity().catch((error) => log("wallet_activity_warn", error.message));
 
     if (!positions.length) {
       const report = "🔄 Management Cycle\n\nNo open positions.";

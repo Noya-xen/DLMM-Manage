@@ -3,7 +3,6 @@ import { claimFees, addTokenLiquidityToExistingPosition, getExistingPositionMint
 import { getOnChainTokenBalance } from "./tools/wallet.js";
 import { getEffectivePositionSettings } from "./manager-settings.js";
 import { getTrackedPosition, updateFlipsState } from "./state.js";
-import { recordInternalTransactions } from "./wallet-activity.js";
 import { notifyFlips } from "./telegram.js";
 import { log } from "./logger.js";
 
@@ -203,7 +202,6 @@ export async function executeBotFlips(position, trigger) {
   }
 
   const claim = await claimFees({ position_address: position.position });
-  if (claim?.txs?.length) recordInternalTransactions(claim.txs, "bot_flips_claim", { position: position.position, trigger: triggerType });
   if (!claim?.success || claim?.dry_run) {
     const result = claim?.dry_run
       ? { success: true, dry_run: true, skipped: true, reason: "DRY RUN — claim/add not sent" }

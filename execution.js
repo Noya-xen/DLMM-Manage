@@ -4,7 +4,6 @@ import { getOnChainTokenBalance, swapToken } from "./tools/wallet.js";
 import { getTrackedPosition, isCurrentPnl } from "./state.js";
 import { notifyClose } from "./telegram.js";
 import { enqueueSwapRecovery } from "./swap-recovery-queue.js";
-import { recordInternalTransactions } from "./wallet-activity.js";
 import { log } from "./logger.js";
 
 const SOL_MINT = config.tokens.SOL;
@@ -19,7 +18,7 @@ function numberOrNull(value) {
   return Number.isFinite(number) ? number : null;
 }
 
-async function swapExactToSol({ inputMint, amount, position, pool, pair, reason, slippageBps }) {
+async function swapExactToSol({ inputMint, amount, slippageBps }) {
   if (!inputMint || inputMint === SOL_MINT || !(amount > 0)) {
     return { success: true, skipped: true, reason: "No token amount to swap", remaining_balance: 0 };
   }
@@ -39,12 +38,6 @@ async function swapExactToSol({ inputMint, amount, position, pool, pair, reason,
       });
       if (result?.success) {
         if (result.tx) txs.push(result.tx);
-        recordInternalTransactions(result.txs || (result.tx ? [result.tx] : []), "bot_exit_swap", {
-          position,
-          pool,
-          pair,
-          reason,
-        });
         return { ...result, success: true, txs };
       }
       lastError = result?.error || "Swap returned unsuccessful result";
@@ -102,10 +95,6 @@ async function executeExitSwap({ position, closeResult, beforeBalance, reason })
   const swap = await swapExactToSol({
     inputMint: baseMint,
     amount,
-    position: position.position,
-    pool: closeResult?.pool || position.pool,
-    pair: closeResult?.pool_name || position.pair,
-    reason,
     slippageBps: config.management.closeSlippageBps,
   });
   if (swap.success) return { ...swap, amount, swap_mode: swapMode, other_open_same_mint: otherOpenSameMint };
@@ -169,10 +158,7 @@ export async function executeBotClose(position, reason, signal = null) {
       return { success: false, pnl_deferred: true, reason: "Menunggu verifikasi PnL terbaru" };
     }
     const result = await closePosition({ position_address: address, reason, skip_swap: true, expectedShares });
-    if (result?.pnl_deferred) {
-      if (result.claim_txs?.length) recordInternalTransactions(result.claim_txs, "bot_claim", { position: address });
-      return result;
-    }
+    if (result?.pnl_deferred) return result;
     if (result?.dry_run) {
       await notifyBotClose(position, result, { success: true, dry_run: true }, reason);
       return result;
@@ -181,7 +167,6 @@ export async function executeBotClose(position, reason, signal = null) {
       await notifyBotClose(position, result, { success: false, error: result?.error || "Close failed" }, reason);
       return result;
     }
-    recordInternalTransactions(result.close_txs || result.txs || [], "bot_close", { position: address, reason });
     const swap = await executeExitSwap({ position, closeResult: result, beforeBalance, reason });
     await notifyBotClose(position, result, swap, reason);
     return { ...result, auto_swap: swap };
@@ -193,9 +178,7 @@ export async function executeBotClose(position, reason, signal = null) {
 export async function executeBotClaim(position) {
   const address = position?.position;
   if (!address) return { success: false, error: "Missing position address" };
-  const result = await claimFees({ position_address: address });
-  if (result?.txs?.length) recordInternalTransactions(result.txs, "bot_claim", { position: address });
-  return result;
+  return claimFees({ position_address: address });
 }
 
 export function isCloseInProgress(positionAddress) {

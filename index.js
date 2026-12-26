@@ -9,8 +9,7 @@ import { evaluateExitRule } from "./exit-rules.js";
 import { executeBotClose } from "./execution.js";
 import { runSwapRecovery } from "./recovery.js";
 import { recordWalletSnapshot } from "./wallet-history.js";
-import { scanExternalWalletActivity } from "./wallet-activity.js";
-import { buildDailyBriefing, buildMonthlySolReport } from "./briefing.js";
+import { buildDailyBriefing } from "./briefing.js";
 import {
   startPolling,
   stopPolling,
@@ -62,7 +61,6 @@ function startWorkers() {
   const recoveryTimer = setInterval(() => runSwapRecovery({ limit: 5 }).catch((error) => log("swap_recovery_error", error.message)), Math.max(10, config.schedule.recoveryIntervalSec) * 1_000);
   const walletTimer = setInterval(() => {
     recordWalletSnapshot("scheduled").catch((error) => log("wallet_history_warn", error.message));
-    scanExternalWalletActivity().catch((error) => log("wallet_activity_warn", error.message));
   }, Math.max(1, config.schedule.walletSnapshotIntervalMin) * 60_000);
   timers.add(managementTimer); timers.add(fastTimer); timers.add(recoveryTimer); timers.add(walletTimer);
 }
@@ -84,7 +82,6 @@ log("startup", `Meteora DLMM Manager starting in ${dryRun() ? "DRY RUN" : "LIVE"
 log("startup", "AI, screening, deploy, cooldown, blacklist, emergency price, deep-range, and whale/TVL rules are disabled");
 
 await recordWalletSnapshot("startup").catch((error) => log("wallet_history_warn", error.message));
-await scanExternalWalletActivity().catch((error) => log("wallet_activity_warn", error.message));
 startWorkers();
 startPolling((message) => handleTelegramUpdate(message, {
   getPaused: () => paused,

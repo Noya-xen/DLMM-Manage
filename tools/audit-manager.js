@@ -27,7 +27,6 @@ const runtimeFiles = [
   "tools/dlmm.js",
   "recovery.js",
   "wallet-history.js",
-  "wallet-activity.js",
   "briefing.js",
   "config.js",
 ];

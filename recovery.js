@@ -5,7 +5,6 @@ import {
   getDueSwapRecoveries,
   recordSwapRecoveryFailure,
 } from "./swap-recovery-queue.js";
-import { recordInternalTransactions } from "./wallet-activity.js";
 import { log } from "./logger.js";
 
 export async function runSwapRecovery({ limit = 5 } = {}) {
@@ -36,10 +35,6 @@ export async function runSwapRecovery({ limit = 5 } = {}) {
         slippageBps: config.management.closeSlippageBps,
       });
       if (!swap?.success) throw new Error(swap?.error || "Recovery swap failed");
-      recordInternalTransactions(swap.txs || (swap.tx ? [swap.tx] : []), "bot_exit_swap_recovery", {
-        position: job.position,
-        reason: job.reason,
-      });
       completeSwapRecovery(job.id, { success: true, amount, tx: swap.tx || null });
       result.completed++;
     } catch (error) {

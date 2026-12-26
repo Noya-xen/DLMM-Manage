@@ -9,9 +9,9 @@
     "start": "node index.js",
     "dev": "node index.js",
     "check:config": "node check-config.js",
-    "check": "node --check index.js && node --check credentials.js && node --check config.js && node --check check-config.js && node --check logger.js && node --check json-store.js && node --check decision-log.js && node --check swap-recovery-queue.js && node --check tools/wallet.js && node --check manager.js && node --check manager-settings.js && node --check telegram-ui.js && node --check telegram.js && node --check flips.js && node --check execution.js && node --check exit-rules.js && node --check liquidity-guard.js && node --check state.js && node --check wallet-history.js && node --check wallet-activity.js && node --check briefing.js && node --check recovery.js && node --check tools/dlmm.js && node --check tools/pnl.js",
+    "check": "node --check index.js && node --check credentials.js && node --check config.js && node --check check-config.js && node --check logger.js && node --check json-store.js && node --check decision-log.js && node --check swap-recovery-queue.js && node --check tools/wallet.js && node --check manager.js && node --check manager-settings.js && node --check telegram-ui.js && node --check telegram.js && node --check flips.js && node --check execution.js && node --check exit-rules.js && node --check liquidity-guard.js && node --check state.js && node --check wallet-history.js && node --check briefing.js && node --check recovery.js && node --check tools/dlmm.js && node --check tools/pnl.js",
     "audit:duplicates": "node tools/audit-manager.js",
-    "test:manager": "node test/manager-rules.js && node test/liquidity-guard.js && node test/credentials.js"
+    "test:manager": "node test/manager-rules.js && node test/liquidity-guard.js && node test/credentials.js && node test/briefing.js"
   },
   "dependencies": {
     "@meteora-ag/dlmm": "1.9.4",
