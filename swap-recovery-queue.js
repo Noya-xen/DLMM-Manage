@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { log } from "./logger.js";
+import { log, redactLogText } from "./logger.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const QUEUE_FILE = process.env.SWAP_RECOVERY_FILE || path.join(__dirname, "swap-recovery.json");
@@ -12,7 +12,7 @@ function freshQueue() {
 
 function saveJsonAtomic(filePath, data) {
   const tempFile = `${filePath}.tmp`;
-  fs.writeFileSync(tempFile, JSON.stringify(data, null, 2));
+  fs.writeFileSync(tempFile, JSON.stringify(data, null, 2), { mode: 0o600 });
   fs.renameSync(tempFile, filePath);
 }
 
@@ -25,13 +25,13 @@ function load() {
     } else {
       data = JSON.parse(fs.readFileSync(QUEUE_FILE, "utf8"));
     }
-  } catch (error) {
+  } catch {
     if (fs.existsSync(QUEUE_FILE)) {
       fs.copyFileSync(QUEUE_FILE, `${QUEUE_FILE}.corrupt-${Date.now()}`);
     }
     data = freshQueue();
     saveJsonAtomic(QUEUE_FILE, data);
-    log("swap_recovery", `Recovered invalid swap-recovery.json: ${error.message}`);
+    log("swap_recovery", "Recovered invalid swap-recovery.json");
   }
   if (!data.pending || typeof data.pending !== "object" || Array.isArray(data.pending)) data.pending = {};
   if (!Array.isArray(data.completed)) data.completed = [];
@@ -71,7 +71,7 @@ export function enqueueSwapRecovery({
     amount: Number.isFinite(Number(amount)) ? Number(amount) : (previous.amount ?? null),
     swap_mode: swap_mode || previous.swap_mode || "full_balance",
     reason: reason || previous.reason || null,
-    last_error: error || previous.last_error || null,
+    last_error: redactLogText(error || previous.last_error) || null,
     attempts: previous.attempts || 0,
     created_at: previous.created_at || now,
     updated_at: now,
@@ -99,7 +99,7 @@ export function recordSwapRecoveryFailure(id, {
   const job = data.pending[id];
   if (!job) return null;
   job.base_mint = base_mint || job.base_mint || null;
-  job.last_error = error || "Recovery attempt failed";
+  job.last_error = redactLogText(error || "Recovery attempt failed");
   job.remaining_balance = remaining_balance;
   job.attempts = (job.attempts || 0) + 1;
   job.updated_at = new Date().toISOString();

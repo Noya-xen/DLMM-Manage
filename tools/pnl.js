@@ -1,6 +1,7 @@
 import { Connection, PublicKey } from "@solana/web3.js";
 import { createRequire } from "module";
 import { config } from "../config.js";
+import { pnlRpcUrl } from "../credentials.js";
 import { log } from "../logger.js";
 import { positionShares } from "../liquidity-guard.js";
 import {
@@ -33,12 +34,8 @@ async function loadDlmmSdk() {
 }
 
 let _pnlConnection = null;
-let _pnlConnectionUrl = null;
 export function getPnlConnection() {
-  if (!_pnlConnection || _pnlConnectionUrl !== config.pnl.rpcUrl) {
-    _pnlConnectionUrl = config.pnl.rpcUrl;
-    _pnlConnection = new Connection(_pnlConnectionUrl, "confirmed");
-  }
+  if (!_pnlConnection) _pnlConnection = new Connection(pnlRpcUrl, "confirmed");
   return _pnlConnection;
 }
 
@@ -154,8 +151,7 @@ export async function fetchDlmmPnlForPool(poolAddress, walletAddress) {
   try {
     const res = await fetch(url);
     if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      log("pnl_api", `HTTP ${res.status} for pool ${poolAddress.slice(0, 8)}: ${body.slice(0, 120)}`);
+      log("pnl_api", `HTTP ${res.status} for pool ${poolAddress.slice(0, 8)}`);
       return {};
     }
     const data = await res.json();
@@ -385,9 +381,8 @@ function buildPosition(position, prices, solUsd, meteora, solMode, poolFeeTvl24h
   };
 }
 
-export async function computePositions(walletAddress) {
+export async function computePositions(walletAddress, connection = getPnlConnection()) {
   const solMode = !!config.management?.solMode;
-  const connection = getPnlConnection();
   const DLMM = await loadDlmmSdk();
   const map = await DLMM.getAllLbPairPositionsByUser(connection, new PublicKey(walletAddress));
 

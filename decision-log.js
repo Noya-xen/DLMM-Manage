@@ -1,4 +1,5 @@
 import fs from "fs";
+import { redactLogText, redactStructured } from "./logger.js";
 
 const DECISION_LOG_FILE = "./decision-log.json";
 const MAX_DECISIONS = 100;
@@ -15,12 +16,12 @@ function load() {
 }
 
 function save(data) {
-  fs.writeFileSync(DECISION_LOG_FILE, JSON.stringify(data, null, 2));
+  fs.writeFileSync(DECISION_LOG_FILE, JSON.stringify(data, null, 2), { mode: 0o600 });
 }
 
 function sanitize(value, maxLen = 280) {
   if (value == null) return null;
-  return String(value).replace(/\s+/g, " ").trim().slice(0, maxLen) || null;
+  return redactLogText(value).replace(/\s+/g, " ").trim().slice(0, maxLen) || null;
 }
 
 export function appendDecision(entry) {
@@ -36,7 +37,7 @@ export function appendDecision(entry) {
     summary: sanitize(entry.summary),
     reason: sanitize(entry.reason, 500),
     risks: Array.isArray(entry.risks) ? entry.risks.map((r) => sanitize(r, 140)).filter(Boolean).slice(0, 6) : [],
-    metrics: entry.metrics || {},
+    metrics: redactStructured(entry.metrics || {}),
     rejected: Array.isArray(entry.rejected) ? entry.rejected.map((r) => sanitize(r, 180)).filter(Boolean).slice(0, 8) : [],
   };
   data.decisions.unshift(decision);

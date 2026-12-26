@@ -1,4 +1,5 @@
 import { config } from "./config.js";
+import { redactStructured } from "./logger.js";
 import { getWalletBalances } from "./tools/wallet.js";
 import { getTrackedPosition } from "./state.js";
 import { getFreshPositions, runManagementCycle, isManagementBusy, positionPnlLabel } from "./manager.js";
@@ -590,7 +591,7 @@ export async function handleTelegramUpdate(message, controls = {}) {
     if (text === "/help") return showHelp(message);
     if (text === "/status") return showHome(message);
     if (text === "/rules") return showSettings(message);
-    if (text === "/config") return sendMessage(JSON.stringify(getManagerSettings(), null, 2));
+    if (text === "/config") return sendMessage(JSON.stringify(redactStructured(getManagerSettings()), null, 2));
     if (text === "/briefing") return sendMessage(buildDailyBriefing());
     if (text === "/solreport") return sendMessage(buildMonthlySolReport());
     if (text === "/sync") {

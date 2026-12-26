@@ -9,7 +9,7 @@ import {
   sendAndConfirmTransaction,
 } from "@solana/web3.js";
 import BN from "bn.js";
-import bs58 from "bs58";
+import { getWallet, rpcUrl } from "../credentials.js";
 import { config, computeDeployAmount } from "../config.js";
 import { log } from "../logger.js";
 import {
@@ -141,28 +141,13 @@ async function getDLMM() {
   };
 }
 
-// ─── Lazy wallet/connection init ──────────────────────────────
-// Avoids crashing on import when WALLET_PRIVATE_KEY is not yet set
-// (e.g. during screening-only tests).
 let _connection = null;
-let _wallet = null;
 
 function getConnection() {
   if (!_connection) {
-    _connection = new Connection(process.env.RPC_URL, "confirmed");
+    _connection = new Connection(rpcUrl, "confirmed");
   }
   return _connection;
-}
-
-function getWallet() {
-  if (!_wallet) {
-    if (!process.env.WALLET_PRIVATE_KEY) {
-      throw new Error("WALLET_PRIVATE_KEY not set");
-    }
-    _wallet = Keypair.fromSecretKey(bs58.decode(process.env.WALLET_PRIVATE_KEY));
-    log("init", `Wallet: ${_wallet.publicKey.toString()}`);
-  }
-  return _wallet;
 }
 
 function getMeridianApiBase() {
@@ -170,11 +155,7 @@ function getMeridianApiBase() {
 }
 
 function getMeridianHeaders() {
-  const headers = { "Content-Type": "application/json" };
-  if (config.api.publicApiKey) {
-    headers["x-api-key"] = config.api.publicApiKey;
-  }
-  return headers;
+  return { "Content-Type": "application/json" };
 }
 
 function shouldUseLpAgentRelay() {
@@ -1099,17 +1080,12 @@ async function fetchPoolTvl(poolAddress) {
   const cached = _poolTvlCache.get(poolAddress);
   if (cached && Date.now() - cached.at < POOL_TVL_CACHE_TTL_MS) return cached.value;
   try {
-    const useServer = !!config.api?.publicApiKey;
-    const apiBase = String(config.api?.url || "https://api.agentmeridian.xyz/api").replace(/\/+$/, "");
     const discoveryBase = "https://pool-discovery-api.datapi.meteora.ag";
-    const url = useServer
-      ? `${apiBase}/discovery/pools/${poolAddress}?timeframe=5m`
-      : `${discoveryBase}/pools?page_size=1&filter_by=${encodeURIComponent(`pool_address=${poolAddress}`)}&timeframe=5m`;
-    const headers = useServer ? { "x-api-key": config.api.publicApiKey } : {};
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(5000) });
+    const url = `${discoveryBase}/pools?page_size=1&filter_by=${encodeURIComponent(`pool_address=${poolAddress}`)}&timeframe=5m`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
     if (!res.ok) return null;
     const data = await res.json();
-    const poolData = useServer ? data : ((data?.data || [])[0] ?? null);
+    const poolData = data?.data?.[0];
     const tvl = parseFloat(poolData?.active_tvl ?? poolData?.tvl ?? poolData?.liquidity ?? 0);
     const value = tvl > 0 ? tvl : null;
     _poolTvlCache.set(poolAddress, { at: Date.now(), value });
@@ -1119,45 +1095,13 @@ async function fetchPoolTvl(poolAddress) {
   }
 }
 
-const LPAGENT_API = "https://api.lpagent.io/open-api/v1";
-
-async function fetchLpAgentOpenPositions(walletAddress) {
-  if (!process.env.LPAGENT_API_KEY) return {};
-
-  const url = `${LPAGENT_API}/lp-positions/opening?owner=${walletAddress}`;
-  try {
-    const res = await fetch(url, {
-      headers: {
-        "x-api-key": process.env.LPAGENT_API_KEY,
-      },
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      log("lpagent_api", `HTTP ${res.status} for owner ${walletAddress.slice(0, 8)}: ${body.slice(0, 160)}`);
-      return {};
-    }
-    const data = await res.json();
-    const positions = data?.data || [];
-    const byAddress = {};
-    for (const p of positions) {
-      const addr = p.position || p.id || p.tokenId;
-      if (addr) byAddress[addr] = p;
-    }
-    return byAddress;
-  } catch (e) {
-    log("lpagent_api", `Fetch error for owner ${walletAddress.slice(0, 8)}: ${e.message}`);
-    return {};
-  }
-}
-
 // ─── Fetch DLMM PnL API for all positions in a pool ────────────
 async function fetchDlmmPnlForPool(poolAddress, walletAddress) {
   const url = `https://dlmm.datapi.meteora.ag/positions/${poolAddress}/pnl?user=${walletAddress}&status=open&pageSize=100&page=1`;
   try {
     const res = await fetch(url);
     if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      log("pnl_api", `HTTP ${res.status} for pool ${poolAddress.slice(0, 8)}: ${body.slice(0, 120)}`);
+      log("pnl_api", `HTTP ${res.status} for pool ${poolAddress.slice(0, 8)}`);
       return {};
     }
     const data = await res.json();
@@ -1330,7 +1274,6 @@ async function fetchRawOpenPositionsFromMeridian({ walletAddress, agentId }) {
     agentId: agentId || "agent-local",
   });
   const payload = await meridianJson(`/positions/open/raw?${search.toString()}`, {
-    headers: config.api.publicApiKey ? { "x-api-key": config.api.publicApiKey } : {},
     retry: {
       maxElapsedMs: 30_000,
       perAttemptTimeoutMs: 30_000,
@@ -1510,7 +1453,7 @@ export async function getMyPositions({ force = false, silent = false } = {}) {
         relayLpAgentByPosition = result.byPosition || {};
         relayRequestId = result.requestId || result.request_id || null;
       } catch (error) {
-        log("positions_warn", `Agent Meridian raw relay failed; falling back to direct LPAgent fetch: ${error.message}`);
+        log("positions_warn", `Agent Meridian raw relay failed: ${error.message}`);
       }
     }
 
@@ -1530,9 +1473,7 @@ export async function getMyPositions({ force = false, silent = false } = {}) {
     const binDataByPool = {};
     const pnlMaps = await Promise.all(pools.map(pool => fetchDlmmPnlForPool(pool.poolAddress, walletAddress)));
     pools.forEach((pool, i) => { binDataByPool[pool.poolAddress] = pnlMaps[i]; });
-    const lpAgentByPosition = config.pnl.source === "rpc"
-      ? {}
-      : relayLpAgentByPosition || await fetchLpAgentOpenPositions(walletAddress);
+    const lpAgentByPosition = relayLpAgentByPosition || {};
 
     // Fetch current pool TVL for whale exit guard (lightweight, parallel)
     const poolTvlMap = {};

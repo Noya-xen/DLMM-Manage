@@ -3,46 +3,27 @@ import {
   PublicKey,
   LAMPORTS_PER_SOL,
   VersionedTransaction,
-  Keypair,
 } from "@solana/web3.js";
-import bs58 from "bs58";
+import { getWallet, rpcUrl, heliusApiKey, jupiterApiKey } from "../credentials.js";
 import { log } from "../logger.js";
 import { config } from "../config.js";
 
 let _connection = null;
-let _connectionUrl = null;
-let _wallet = null;
 let _walletBalanceCache = null;
 let _walletBalanceCacheAt = 0;
 const WALLET_BALANCE_CACHE_MS = 10_000;
 
 function getConnection() {
-  const rpcUrl = process.env.RPC_URL;
   if (!rpcUrl || !/^https?:\/\//i.test(rpcUrl)) {
     throw new Error("RPC_URL must be a valid HTTP(S) URL");
   }
-  if (!_connection || _connectionUrl !== rpcUrl) {
+  if (!_connection) {
     _connection = new Connection(rpcUrl, "confirmed");
-    _connectionUrl = rpcUrl;
   }
   return _connection;
 }
 
-function getWallet() {
-  if (!_wallet) {
-    if (!process.env.WALLET_PRIVATE_KEY) throw new Error("WALLET_PRIVATE_KEY not set");
-    _wallet = Keypair.fromSecretKey(bs58.decode(process.env.WALLET_PRIVATE_KEY));
-  }
-  return _wallet;
-}
-
-const JUPITER_PRICE_API = "https://api.jup.ag/price/v3";
 const JUPITER_SWAP_V2_API = "https://api.jup.ag/swap/v2";
-const DEFAULT_JUPITER_API_KEY = "b15d42e9-e0e4-4f90-a424-ae41ceeaa382";
-
-function getJupiterApiKey() {
-  return config.jupiter.apiKey || process.env.JUPITER_API_KEY || DEFAULT_JUPITER_API_KEY;
-}
 
 /**
  * Get current wallet balances: SOL, USDC, and all SPL tokens using Helius Wallet API.
@@ -114,8 +95,7 @@ export async function getWalletBalances({
     return { wallet: null, sol: null, sol_price: 0, sol_usd: 0, usdc: 0, tokens: [], total_usd: 0, error: "Wallet not configured" };
   }
 
-  const HELIUS_KEY = process.env.HELIUS_API_KEY;
-  if (!HELIUS_KEY) {
+  if (!heliusApiKey) {
     return getRpcWalletFallback({
       walletAddress,
       walletApiError: "HELIUS_API_KEY is not configured",
@@ -124,7 +104,7 @@ export async function getWalletBalances({
   }
 
   try {
-    const url = `https://api.helius.xyz/v1/wallet/${walletAddress}/balances?api-key=${HELIUS_KEY}`;
+    const url = `https://api.helius.xyz/v1/wallet/${walletAddress}/balances?api-key=${encodeURIComponent(heliusApiKey)}`;
     const res = await fetchImpl(url);
     
     if (!res.ok) {
@@ -416,7 +396,6 @@ export async function swapToken({
       prioritizationFeeLamports: "auto",
     });
     const orderUrl = `${JUPITER_SWAP_V2_API}/order?${search.toString()}`;
-    const jupiterApiKey = getJupiterApiKey();
 
     const orderRes = await fetch(orderUrl, {
       headers: jupiterApiKey ? { "x-api-key": jupiterApiKey } : {},

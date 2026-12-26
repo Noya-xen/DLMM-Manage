@@ -17,7 +17,6 @@ const { updateGlobalSettings } = await import("../manager-settings.js");
 const sdk = createRequire(import.meta.url)("@meteora-ag/dlmm");
 const DLMM = sdk.default || sdk;
 config.management.solMode = true;
-config.pnl.rpcUrl = "http://localhost:8899";
 config.pnl.depositCacheTtlSec = 300;
 config.pnl.confirmTicks = 1;
 updateGlobalSettings({
@@ -48,7 +47,7 @@ DLMM.getAllLbPairPositionsByUser = async () => new Map([["pool", {
   })),
 }]]);
 const signatures = async (key) => [{ signature: accounts.get(key.toString()).signature }];
-pnl.getPnlConnection().getSignaturesForAddress = signatures;
+const rpc = { getSignaturesForAddress: signatures };
 globalThis.fetch = async (url) => {
   if (url.includes("/assets/search")) return Response.json([{ id: config.tokens.SOL, usdPrice: 100 }]);
   if (url.includes("/portfolio/open")) return Response.json({ pools: [] });
@@ -63,7 +62,7 @@ globalThis.fetch = async (url) => {
 };
 async function poll(ms = 10_000) {
   now += ms;
-  return (await pnl.computePositions(address)).positions;
+  return (await pnl.computePositions(address, rpc)).positions;
 }
 const tracked = () => getTrackedPosition(address);
 const evaluate = (position) => evaluateExitRule(position)?.signal ?? null;
@@ -94,7 +93,6 @@ assert.equal(evaluate({ ...spike, active_bin: 99, in_range: false }), "STOP_LOSS
 assert.equal(evaluate({ ...spike, active_bin: 211, in_range: false }), "OOR_PUMP_FAR");
 assert.equal(evaluate({ ...spike, active_bin: 201, in_range: false, minutes_out_of_range: 31 }), "OOR_PUMP_TIMEOUT");
 pnl = await import("../tools/pnl.js?restart");
-pnl.getPnlConnection().getSignaturesForAddress = signatures;
 assert.equal(evaluate((await poll(60_000))[0]), null, "a timer alone cannot release an unindexed deposit");
 account.deposits = 2;
 assert.equal(evaluate((await poll())[0]), null);

@@ -16,7 +16,11 @@ npm install
 ```
 
 ```bash
-cp user-config.example.json user-config.json
+umask 077
+cp -n .env.example .env
+chmod 600 .env
+nano .env
+cp -n user-config.example.json user-config.json
 nano user-config.json
 ```
 
@@ -24,6 +28,7 @@ nano user-config.json
 npm run check
 npm run audit:duplicates
 npm run test:manager
+npm run check:config
 ```
 
 ## Menjalankan Bot
@@ -46,5 +51,11 @@ pm2 startup
 ```bash
 git pull origin main
 npm install
-pm2 restart dlmm-manage
+umask 077
+cp -n .env.example .env
+chmod 600 .env
+nano .env
+npm run check:config
+nano user-config.json
+npm run check:config && pm2 restart dlmm-manage
 ```

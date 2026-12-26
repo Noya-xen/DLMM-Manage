@@ -1,23 +1,15 @@
-import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { log } from "./logger.js";
+import { log, redactLogText } from "./logger.js";
+import { telegramBotToken as TOKEN, telegramChatId as chatId, telegramAllowedUserIds } from "./credentials.js";
 import { loadRecoverableJson, saveJsonAtomic } from "./json-store.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const USER_CONFIG_PATH = path.join(__dirname, "user-config.json");
 const TELEGRAM_OUTBOX_PATH = path.join(__dirname, "telegram-outbox.json");
 
-const TOKEN = process.env.TELEGRAM_BOT_TOKEN || null;
 const BASE  = TOKEN ? `https://api.telegram.org/bot${TOKEN}` : null;
-const ALLOWED_USER_IDS = new Set(
-  String(process.env.TELEGRAM_ALLOWED_USER_IDS || "")
-    .split(",")
-    .map((id) => id.trim())
-    .filter(Boolean)
-);
+const ALLOWED_USER_IDS = new Set(telegramAllowedUserIds);
 
-let chatId   = process.env.TELEGRAM_CHAT_ID || null;
 let _offset  = 0;
 let _polling = false;
 let _liveMessageDepth = 0;
@@ -28,30 +20,6 @@ let _criticalOutboxTimer = null;
 let _criticalOutboxFlushPromise = null;
 const _criticalNotificationsInFlight = new Set();
 
-// ─── chatId persistence ──────────────────────────────────────────
-function loadChatId() {
-  try {
-    if (fs.existsSync(USER_CONFIG_PATH)) {
-      const cfg = JSON.parse(fs.readFileSync(USER_CONFIG_PATH, "utf8"));
-      if (cfg.telegramChatId) chatId = cfg.telegramChatId;
-    }
-  } catch { /**/ }
-}
-
-function saveChatId(id) {
-  try {
-    let cfg = fs.existsSync(USER_CONFIG_PATH)
-      ? JSON.parse(fs.readFileSync(USER_CONFIG_PATH, "utf8"))
-      : {};
-    cfg.telegramChatId = id;
-    fs.writeFileSync(USER_CONFIG_PATH, JSON.stringify(cfg, null, 2));
-  } catch (e) {
-    log("telegram_error", `Failed to persist chatId: ${e.message}`);
-  }
-}
-
-loadChatId();
-
 function isAuthorizedIncomingMessage(msg) {
   const incomingChatId = String(msg.chat?.id || "");
   const senderUserId = msg.from?.id != null ? String(msg.from.id) : null;
@@ -59,7 +27,7 @@ function isAuthorizedIncomingMessage(msg) {
 
   if (!chatId) {
     if (!_warnedMissingChatId) {
-      log("telegram_warn", "Ignoring inbound Telegram messages because TELEGRAM_CHAT_ID / user-config.telegramChatId is not configured. Auto-registration is disabled for safety.");
+      log("telegram_warn", "Ignoring incoming messages because TELEGRAM_CHAT_ID is missing in .env.");
       _warnedMissingChatId = true;
     }
     return false;
@@ -107,7 +75,7 @@ async function postTelegram(method, body) {
       } catch {
         _telegramRetryAfterMs = 0;
       }
-      log("telegram_error", `${method} ${res.status}: ${err.slice(0, 200)}`);
+      log("telegram_error", `${method} ${res.status}: ${redactLogText(err).slice(0, 200)}`);
       return null;
     }
     _telegramRetryAfterMs = 0;
@@ -129,7 +97,7 @@ async function postTelegramRaw(method, body) {
     });
     if (!res.ok) {
       const err = await res.text();
-      log("telegram_error", `${method} ${res.status}: ${err.slice(0, 200)}`);
+      log("telegram_error", `${method} ${res.status}: ${redactLogText(err).slice(0, 200)}`);
       return null;
     }
     return await res.json();
@@ -141,20 +109,20 @@ async function postTelegramRaw(method, body) {
 
 export async function sendMessage(text) {
   if (!TOKEN || !chatId) return;
-  return postTelegram("sendMessage", { text: String(text).slice(0, 4096) });
+  return postTelegram("sendMessage", { text: redactLogText(text).slice(0, 4096) });
 }
 
 export async function sendMessageWithButtons(text, inlineKeyboard) {
   if (!TOKEN || !chatId) return;
   return postTelegram("sendMessage", {
-    text: String(text).slice(0, 4096),
+    text: redactLogText(text).slice(0, 4096),
     reply_markup: { inline_keyboard: inlineKeyboard },
   });
 }
 
 export async function sendHTML(html) {
   if (!TOKEN || !chatId) return;
-  return postTelegram("sendMessage", { text: html.slice(0, 4096), parse_mode: "HTML" });
+  return postTelegram("sendMessage", { text: redactLogText(html).slice(0, 4096), parse_mode: "HTML" });
 }
 
 async function sendCriticalHTML(html, label, attempts = 5) {
@@ -202,7 +170,7 @@ function queueCriticalNotification(id, html, label) {
   outbox.items ||= {};
   outbox.items[id] = {
     id,
-    html,
+    html: redactLogText(html),
     label,
     queued_at: outbox.items[id]?.queued_at || new Date().toISOString(),
     attempts: outbox.items[id]?.attempts || 0,
@@ -262,7 +230,7 @@ export async function editMessage(text, messageId) {
   if (!TOKEN || !chatId || !messageId) return null;
   return postTelegram("editMessageText", {
     message_id: messageId,
-    text: String(text).slice(0, 4096),
+    text: redactLogText(text).slice(0, 4096),
   });
 }
 
@@ -270,7 +238,7 @@ export async function editMessageWithButtons(text, messageId, inlineKeyboard) {
   if (!TOKEN || !chatId || !messageId) return null;
   return postTelegram("editMessageText", {
     message_id: messageId,
-    text: String(text).slice(0, 4096),
+    text: redactLogText(text).slice(0, 4096),
     reply_markup: { inline_keyboard: inlineKeyboard },
   });
 }
@@ -279,7 +247,7 @@ export async function answerCallbackQuery(callbackQueryId, text = "") {
   if (!TOKEN || !callbackQueryId) return null;
   return postTelegramRaw("answerCallbackQuery", {
     callback_query_id: callbackQueryId,
-    ...(text ? { text: String(text).slice(0, 200) } : {}),
+    ...(text ? { text: redactLogText(text).slice(0, 200) } : {}),
   });
 }
 
@@ -385,7 +353,7 @@ export async function createLiveMessage(title, intro = "Starting...") {
     if (state.intro) sections.push(state.intro);
     if (state.toolLines.length > 0) sections.push(state.toolLines.join("\n"));
     if (state.footer) sections.push(state.footer);
-    return sections.join("\n\n").slice(0, 4096);
+    return sections.join("\n\n");
   }
 
   async function flushNow() {
@@ -686,7 +654,7 @@ export async function notifyClose({ position = null, pair, pnlValue, pnlUsd, pnl
       ? `⏸️ Swap: <b>not executed — manual Meteora close</b>`
       : autoSwap.success
         ? `✅ Swap: <b>${autoSwap.dust_ignored ? `dust ignored${autoSwap.remaining_usd != null ? ` ($${autoSwap.remaining_usd} <= $${autoSwap.dust_usd_threshold})` : ""}` : autoSwap.skipped ? (autoSwap.reason || "no residual token found") : "confirmed"}</b>`
-      : `❌ Swap: <b>FAILED</b> (${String(autoSwap.error || "residual token remains").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")})`
+      : `❌ Swap: <b>FAILED</b> (${redactLogText(autoSwap.error || "residual token remains").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")})`
     : "✅ Swap: status unavailable";
   const recoveryLine = autoSwap?.recovery_queued
     ? "\n🔁 Recovery: <b>queued for persistent recheck</b>"
@@ -738,7 +706,7 @@ async function notifyCloseLegacy({ pair, pnlValue, pnlUsd, pnlPct, pnlUnit = "US
   const swapLine = autoSwap
     ? autoSwap.success
       ? `\nSwap to SOL: <b>${autoSwap.dust_ignored ? "dust ignored" : autoSwap.skipped ? "no residual token found" : "confirmed"}</b>`
-      : `\nSwap to SOL: <b>FAILED</b> (${String(autoSwap.error || "residual token remains").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")})`
+      : `\nSwap to SOL: <b>FAILED</b> (${redactLogText(autoSwap.error || "residual token remains").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")})`
     : "";
   const recoveryLine = autoSwap?.recovery_queued
     ? "\nRecovery: <b>queued for persistent recheck</b>"
@@ -800,7 +768,7 @@ export async function notifyFlips({ position = null, trigger = "time", triggerRe
     : retry
       ? "ℹ️ Claim: not repeated; pending token add is being retried"
       : claim
-      ? `❌ Claim: FAILED (${safe(String(claim.error || "unknown error").slice(0, 160))})`
+      ? `❌ Claim: FAILED (${safe(redactLogText(claim.error || "unknown error").slice(0, 160))})`
       : "ℹ️ Claim: not executed";
   const addMint = add?.token_mint ? ` (${safe(String(add.token_mint).slice(0, 8))}...)` : "";
   const addLine = add?.success
@@ -810,7 +778,7 @@ export async function notifyFlips({ position = null, trigger = "time", triggerRe
         ? `ℹ️ Add: ${add.reason || "no non-SOL token received"}`
         : `✅ Add: ${fmtCloseNumber(add.amount ?? claimedAmount, 6)} token${addMint} added with CURVE`
     : add
-      ? `❌ Add: FAILED (${safe(String(add.error || "unknown error").slice(0, 160))})`
+      ? `❌ Add: FAILED (${safe(redactLogText(add.error || "unknown error").slice(0, 160))})`
       : "ℹ️ Add: waiting";
   const retryLine = retry || add?.recovery_required
     ? `\n🔁 Retry: ${add?.attempts ?? add?.attempt ?? "?"}/${add?.attempts ?? "3"}${add?.recovery_required ? " — limit reached, manual recovery required" : ""}`

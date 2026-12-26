@@ -8,7 +8,7 @@ function cloneDefault(defaultValue) {
 
 function atomicWriteJson(filePath, data) {
   const tempFile = `${filePath}.tmp`;
-  fs.writeFileSync(tempFile, JSON.stringify(data, null, 2));
+  fs.writeFileSync(tempFile, JSON.stringify(data, null, 2), { mode: 0o600 });
   fs.renameSync(tempFile, filePath);
 }
 
@@ -34,12 +34,12 @@ export function loadRecoverableJson(filePath, defaultValue, { label, log } = {})
       throw new Error("JSON root must be an object");
     }
     return parsed;
-  } catch (error) {
+  } catch {
     const backupPath = `${filePath}.corrupt-${Date.now()}`;
     fs.copyFileSync(filePath, backupPath);
     const initial = fresh();
     atomicWriteJson(filePath, initial);
-    log?.(`${label || filePath} was invalid; backed up to ${backupPath} and initialized fresh data (${error.message})`);
+    log?.(`${label || filePath} was invalid; backed up to ${backupPath} and initialized fresh data`);
     return initial;
   }
 }

@@ -1,6 +1,6 @@
-import "dotenv/config";
+import "./check-config.js";
 import cron from "node-cron";
-import { config, getConfigWarnings } from "./config.js";
+import { config } from "./config.js";
 import { log } from "./logger.js";
 import { getMyPositions } from "./tools/dlmm.js";
 import { getTrackedPosition } from "./state.js";
@@ -77,7 +77,6 @@ async function shutdown(signal) {
   process.exit(0);
 }
 
-for (const warning of getConfigWarnings()) log("config_warn", warning);
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 

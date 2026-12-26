@@ -1,8 +1,7 @@
 import path from "path";
 import { fileURLToPath } from "url";
-import { Connection, Keypair } from "@solana/web3.js";
-import bs58 from "bs58";
-import { config } from "./config.js";
+import { Connection } from "@solana/web3.js";
+import { getWalletPublicKey, pnlRpcUrl } from "./credentials.js";
 import { loadRecoverableJson, saveJsonAtomic } from "./json-store.js";
 import { log } from "./logger.js";
 import { jakartaDateKey, jakartaMonthKey } from "./wallet-history.js";
@@ -28,15 +27,6 @@ function saveActivity(data) {
   data.seen = data.seen.slice(-10_000);
   data.external = data.external.slice(-10_000);
   saveJsonAtomic(ACTIVITY_FILE, data);
-}
-
-function getWalletKeypair() {
-  const encoded = process.env.WALLET_PRIVATE_KEY;
-  if (!encoded) return null;
-  try { return Keypair.fromSecretKey(bs58.decode(encoded)); } catch (error) {
-    log("wallet_activity_warn", `Wallet key unavailable for activity scanner: ${error.message}`);
-    return null;
-  }
 }
 
 function aggregateTokenBalances(balances = [], walletAddress = null) {
@@ -85,13 +75,10 @@ export function recordInternalTransactions(signatures = [], category = "bot", me
 }
 
 export async function scanExternalWalletActivity({ limit = 50 } = {}) {
-  const wallet = getWalletKeypair();
-  const rpcUrl = config.pnl.rpcUrl || process.env.RPC_URL;
-  if (!wallet || !rpcUrl) return { scanned: 0, external: [] };
-
-  const connection = new Connection(rpcUrl, "confirmed");
+  const publicKey = getWalletPublicKey();
+  const connection = new Connection(pnlRpcUrl, "confirmed");
   const data = loadActivity();
-  const signatures = await connection.getSignaturesForAddress(wallet.publicKey, { limit });
+  const signatures = await connection.getSignaturesForAddress(publicKey, { limit });
   if (!data.bootstrapped) {
     data.bootstrapped = true;
     data.seen.push(...signatures.map((item) => item.signature));
@@ -107,7 +94,7 @@ export async function scanExternalWalletActivity({ limit = 50 } = {}) {
     const tx = await connection.getParsedTransaction(item.signature, { maxSupportedTransactionVersion: 0 }).catch(() => null);
     if (!tx) continue;
     if (data.internal[item.signature]) continue;
-    const delta = parseWalletDeltas(tx, wallet.publicKey.toString());
+    const delta = parseWalletDeltas(tx, publicKey.toString());
     if (Math.abs(delta.sol) < 1e-9 && delta.tokens.length === 0) continue;
     const event = {
       signature: item.signature,

@@ -1,29 +1,32 @@
 import fs from "fs";
 import path from "path";
+import { redactCredentials } from "./credentials.js";
 
 const LOG_DIR = "./logs";
 const LOG_LEVEL = process.env.LOG_LEVEL || "info";
 
 const LEVELS = { debug: 0, info: 1, warn: 2, error: 3 };
 const currentLevel = LEVELS[LOG_LEVEL] || 1;
-const SENSITIVE_FIELD = /^(?:apiKey|api_key|heliusApiKey|gmgnApiKey|llmApiKey|hiveMindApiKey|publicApiKey|walletKey|wallet_private_key|privateKey)$/i;
+const SENSITIVE_FIELD = /^(?:[a-z]*apikey|authorization|walletkey|(?:wallet)?privatekey|secretkey|(?:telegram)?bottoken|telegramchatid|telegramalloweduserids|(?:pnl)?rpcurl)$/i;
 
 // Ensure log directory exists
 if (!fs.existsSync(LOG_DIR)) {
-  fs.mkdirSync(LOG_DIR, { recursive: true });
+  fs.mkdirSync(LOG_DIR, { recursive: true, mode: 0o700 });
 }
 
 /**
  * General log function.
  */
 export function redactLogText(value) {
-  return String(value ?? "")
-    .replace(/([?&](?:api-key|api_key|apikey)=)[^&\s"'`)]+/gi, "$1***redacted***")
+  return redactCredentials(value)
+    .replace(/(\/bot)\d+(?::|%3A)[\w-]+/gi, "$1***redacted***")
+    .replace(/(\b(?:[\w-]*api[-_]?key|(?:wallet[-_]?)?private[-_]?key|walletKey|(?:telegram[-_]?)?bot[-_]?token|(?:pnl[-_]?)?rpc[-_]?url)["']?\s*[:=]\s*["']?)[^&\s"'\x60)<,}]+/gi, "$1***redacted***")
+    .replace(/(\bauthorization["']?\s*[:=]\s*["']?(?:(?:basic|bearer)\s+)?)[^\s"',}]+/gi, "$1***redacted***")
     .replace(/\b(sk-(?:or-v1-)?)[A-Za-z0-9_-]{12,}\b/g, "$1***redacted***");
 }
 
-function redactStructured(value, key = "") {
-  if (SENSITIVE_FIELD.test(key)) return value ? "***redacted***" : value;
+export function redactStructured(value, key = "") {
+  if (SENSITIVE_FIELD.test(key.replace(/[-_]/g, ""))) return value ? "***redacted***" : value;
   if (typeof value === "string") return redactLogText(value);
   if (Array.isArray(value)) return value.map((item) => redactStructured(item));
   if (value && typeof value === "object") {
@@ -53,7 +56,7 @@ export function log(category, message) {
   // File output (daily rotation)
   const dateStr = timestamp.split("T")[0];
   const logFile = path.join(LOG_DIR, `manager-${dateStr}.log`);
-  fs.appendFileSync(logFile, line + "\n");
+  fs.appendFileSync(logFile, line + "\n", { mode: 0o600 });
 }
 
 /**
@@ -87,13 +90,13 @@ export function logAction(action) {
   // Console: single clean line, no raw JSON
   const status = action.success ? "✓" : "✗";
   const dur = action.duration_ms != null ? ` (${action.duration_ms}ms)` : "";
-  const hint = actionHint(action);
-  console.log(`[${action.tool}] ${status}${hint}${dur}`);
+  const hint = actionHint(entry);
+  console.log(redactLogText(`[${action.tool}] ${status}${hint}${dur}`));
 
   // File: full JSON for audit trail
   const dateStr = timestamp.split("T")[0];
   const actionsFile = path.join(LOG_DIR, `actions-${dateStr}.jsonl`);
-  fs.appendFileSync(actionsFile, JSON.stringify(entry) + "\n");
+  fs.appendFileSync(actionsFile, JSON.stringify(entry) + "\n", { mode: 0o600 });
 }
 
 /**
@@ -102,12 +105,12 @@ export function logAction(action) {
 export function logSnapshot(snapshot) {
   const timestamp = new Date().toISOString();
 
-  const entry = {
+  const entry = redactStructured({
     timestamp,
     ...snapshot,
-  };
+  });
 
   const dateStr = timestamp.split("T")[0];
   const snapshotFile = path.join(LOG_DIR, `snapshots-${dateStr}.jsonl`);
-  fs.appendFileSync(snapshotFile, JSON.stringify(entry) + "\n");
+  fs.appendFileSync(snapshotFile, JSON.stringify(entry) + "\n", { mode: 0o600 });
 }

@@ -1,13 +1,4 @@
 {
-  "dryRun": false,
-  "walletKey": "",
-  "heliusApiKey": "",
-  "rpcUrl": "https://mainnet.helius-rpc.com",
-  "pnlRpcUrl": "https://mainnet.helius-rpc.com",
-  "telegramBotToken": "",
-  "telegramChatId": "",
-  "telegramAllowedUserIds": "",
-  "jupiterApiKey": "",
   "solMode": true,
   "pnlPollIntervalSec": 10,
   "pnlConfirmTicks": 1,

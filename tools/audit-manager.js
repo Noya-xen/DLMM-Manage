@@ -5,6 +5,15 @@ import { fileURLToPath } from "url";
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const runtimeFiles = [
   "index.js",
+  "check-config.js",
+  "credentials.js",
+  "logger.js",
+  "json-store.js",
+  "swap-recovery-queue.js",
+  "tools/wallet.js",
+  "decision-log.js",
+  "lessons.js",
+  "signal-tracker.js",
   "manager.js",
   "manager-settings.js",
   "telegram-ui.js",
@@ -33,9 +42,40 @@ const forbiddenImports = [
 
 const exported = new Map();
 const errors = [];
+const legacyKeys = /^(?:walletKey|walletPrivateKey|heliusApiKey|rpcUrl|pnlRpcUrl|telegramBotToken|telegramChatId|telegramAllowedUserIds|jupiterApiKey)$/i;
+const example = fs.readFileSync(path.join(root, "user-config.example.json"), "utf8");
+try {
+  if (Object.keys(JSON.parse(example)).some(key => legacyKeys.test(key.replaceAll("_", "")))) {
+    errors.push("user-config.example.json: credential settings belong only in .env");
+  }
+} catch {
+  errors.push("user-config.example.json: invalid JSON");
+}
+const safeDefaults = new Set([
+  "WALLET_PRIVATE_KEY=your_base58_private_key_here", "HELIUS_API_KEY=your_helius_api_key_here",
+  "RPC_URL=https://mainnet.helius-rpc.com", "PNL_RPC_URL=https://mainnet.helius-rpc.com",
+  "DRY_RUN=true", "DRY_RUN=false", "LOG_LEVEL=info",
+]);
+const envExample = fs.readFileSync(path.join(root, ".env.example"), "utf8");
+for (const line of envExample.split(/\r?\n/)) {
+  if (!line.trim() || line.trimStart().startsWith("#")) continue;
+  if (!/^[A-Z_]+=$/.test(line) && !safeDefaults.has(line)) {
+    errors.push(".env.example: unexpected value. Keep only blank credentials and safe defaults");
+    break;
+  }
+}
 for (const file of runtimeFiles) {
   const full = path.join(root, file);
   const source = fs.readFileSync(full, "utf8");
+  if (/process\.env\.(?:WALLET_PRIVATE_KEY|\w+_API_KEY|TELEGRAM_\w+|(?:PNL_)?RPC_URL)\b|dotenv\/config/.test(source)) {
+    errors.push(`${file}: credentials must use credentials.js`);
+  }
+  if (/\b\w*(?:api_?key|wallet_?key|private_?key|bot_?token)\s*=\s*["'][^"']+["']/i.test(source)) {
+    errors.push(`${file}: credential literal detected`);
+  }
+  if (file !== "config.js" && /user-config\.json/.test(source)) {
+    errors.push(`${file}: only config.js may read user-config.json`);
+  }
   for (const pattern of forbiddenImports) {
     if (pattern.test(source)) errors.push(`${file}: forbidden dependency ${pattern}`);
   }

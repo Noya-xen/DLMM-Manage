@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import "./credentials.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const USER_CONFIG_PATH = path.join(__dirname, "user-config.json");
@@ -12,14 +13,10 @@ function readUserConfig() {
     if (!fs.existsSync(USER_CONFIG_PATH)) return {};
     const value = JSON.parse(fs.readFileSync(USER_CONFIG_PATH, "utf8"));
     return value && typeof value === "object" && !Array.isArray(value) ? value : {};
-  } catch (error) {
-    throw new Error(`Invalid user-config.json: ${error.message}`);
+  } catch {
+    // JSON.parse may include fragments of an old wallet key in its message.
+    throw new Error("Cannot read user-config.json. Check permissions and JSON syntax.");
   }
-}
-
-function nonEmpty(value, fallback = null) {
-  const text = String(value ?? "").trim();
-  return text || fallback;
 }
 
 function booleanValue(value, fallback = false) {
@@ -31,38 +28,24 @@ function booleanValue(value, fallback = false) {
   return fallback;
 }
 
-function normalizeRpc(value, heliusApiKey = null) {
-  const raw = nonEmpty(value);
-  if (!raw) return null;
-  if (heliusApiKey && /^https:\/\/(?:mainnet|beta)\.helius-rpc\.com\/?$/i.test(raw)) {
-    return `${raw.replace(/\/?$/, "/")}?api-key=${heliusApiKey}`;
-  }
-  return raw;
-}
-
 const u = readUserConfig();
-const heliusApiKey = nonEmpty(u.heliusApiKey, process.env.HELIUS_API_KEY);
-const configuredMainRpc = nonEmpty(u.rpcUrl, process.env.RPC_URL);
-const configuredPnlRpc = nonEmpty(u.pnlRpcUrl, process.env.PNL_RPC_URL);
-const mainRpc = normalizeRpc(configuredMainRpc, heliusApiKey) || null;
-const pnlRpc = normalizeRpc(configuredPnlRpc, heliusApiKey) || mainRpc;
+const ignoredFields = [
+  "walletKey", "heliusApiKey", "rpcUrl", "pnlRpcUrl", "telegramBotToken",
+  "telegramChatId", "telegramAllowedUserIds", "jupiterApiKey",
+].filter(key => Object.hasOwn(u, key));
+for (const key of ignoredFields) delete u[key];
 
-if (mainRpc) process.env.RPC_URL = mainRpc;
-if (pnlRpc) process.env.PNL_RPC_URL = pnlRpc;
-if (heliusApiKey) process.env.HELIUS_API_KEY = heliusApiKey;
-if (nonEmpty(u.walletKey)) process.env.WALLET_PRIVATE_KEY ||= u.walletKey;
-if (u.dryRun !== undefined) process.env.DRY_RUN ||= String(booleanValue(u.dryRun));
-if (nonEmpty(u.telegramBotToken)) process.env.TELEGRAM_BOT_TOKEN ||= u.telegramBotToken;
-if (nonEmpty(u.telegramChatId)) process.env.TELEGRAM_CHAT_ID ||= String(u.telegramChatId);
-if (nonEmpty(u.telegramAllowedUserIds)) process.env.TELEGRAM_ALLOWED_USER_IDS ||= String(u.telegramAllowedUserIds);
-if (nonEmpty(u.jupiterApiKey)) process.env.JUPITER_API_KEY ||= u.jupiterApiKey;
+// Keep existing dry-run installations in simulation during migration.
+const dryRun = booleanValue(process.env.DRY_RUN ?? u.dryRun ?? false, null);
+if (dryRun === null) throw new Error("DRY_RUN must be true or false.");
+process.env.DRY_RUN = String(dryRun);
 
 export const config = {
   runtime: {
     managerOnlyMode: true,
     screeningEnabled: false,
     manualPositionAdoptionEnabled: true,
-    dryRun: booleanValue(u.dryRun, false),
+    dryRun,
   },
   tokens: { SOL: SOL_MINT, USDC: USDC_MINT },
   management: {
@@ -101,14 +84,12 @@ export const config = {
   },
   pnl: {
     source: "rpc",
-    rpcUrl: pnlRpc || "https://api.mainnet-beta.solana.com",
     pollIntervalSec: Number(u.pnlPollIntervalSec ?? 10),
     depositCacheTtlSec: Number(u.pnlDepositCacheTtlSec ?? 300),
     confirmTicks: Math.max(1, Number(u.pnlConfirmTicks ?? 1)),
   },
-  api: { url: null, publicApiKey: null, lpAgentRelayEnabled: false },
+  api: { url: null, lpAgentRelayEnabled: false },
   hiveMind: { agentId: "manager-local" },
-  jupiter: { apiKey: nonEmpty(u.jupiterApiKey, process.env.JUPITER_API_KEY) || "" },
   flips: {
     enabled: booleanValue(u.flipsEnabled, false),
     rangeTriggerPct: Number(u.flipsRangeTriggerPct ?? 50),
@@ -128,6 +109,9 @@ export function computeDeployAmount() {
 
 export function getConfigWarnings() {
   const warnings = [];
+  if (ignoredFields.length) {
+    warnings.push(`Ignored fields in user-config.json. Verify .env then remove these fields: ${ignoredFields.join(", ")}`);
+  }
   for (const [key, value] of Object.entries({
     takeProfitPct: config.management.takeProfitPct,
     trailingTriggerPct: config.management.trailingTriggerPct,
