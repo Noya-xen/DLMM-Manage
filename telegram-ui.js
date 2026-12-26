@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { getCloseCandidates } from "./tools/dlmm.js";
 import { config } from "./config.js";
 import { redactStructured } from "./logger.js";
 import { getWalletBalances } from "./tools/wallet.js";
@@ -180,7 +182,7 @@ async function showPosition(message, index) {
   const buttons = [
     [{ text: "🎯 Take Profit", callback_data: `ui:pos_tp:${index}` }, { text: "📉 Trailing TP", callback_data: `ui:pos_trail:${index}` }],
     [{ text: "🔁 FLIPS", callback_data: `ui:pos_flips:${index}` }, { text: "💰 Claim Fee", callback_data: `ui:pos_claim:${index}` }],
-    [{ text: "🔴 Close", callback_data: `ui:close_ask:${index}` }],
+    [{ text: "🔴 Close", callback_data: `ui:close_ask:${position.position}` }],
     [{ text: "⬅️ Back", callback_data: "ui:positions" }],
   ];
   return render(message, positionCard(position, index, true), buttons);
@@ -413,38 +415,80 @@ async function showClose(message) {
     SEP,
     "Close melalui menu memerlukan konfirmasi.",
   ].filter(Boolean).join("\n");
-  const buttons = positions.map((position) => [{ text: `🔴 ${position.display_index}. ${position.pair || "Position"}`, callback_data: `ui:close_ask:${position.display_index}` }]);
+  const buttons = positions.map((position) => [{ text: `🔴 ${position.display_index}. ${position.pair || "Position"}`, callback_data: `ui:close_ask:${position.position}` }]);
   if (positions.length > 1) buttons.push([{ text: "🔴 Close ALL", callback_data: "ui:close_ask:all" }]);
   buttons.push([{ text: "⬅️ Back", callback_data: "ui:home" }]);
   return render(message, text, buttons);
 }
 
-async function showCloseConfirmation(message, target) {
-  if (target === "all") {
-    return render(message, ["⚠️ CONFIRM CLOSE ALL", SEP, "Semua posisi terbuka akan ditutup.", "Residual token akan di-swap ke SOL.", "Recovery akan berjalan jika swap gagal.", SEP].join("\n"), [[{ text: "✅ Yes, Close ALL", callback_data: "ui:close_yes:all" }], [{ text: "⬅️ Back", callback_data: "ui:close" }]]);
+// Pin confirmations to the addresses shown, never to a re-numbered list.
+const closeRequests = new Map();
+const closeBack = [[{ text: "📊 Positions", callback_data: "ui:positions" }, { text: "⬅️ Main Menu", callback_data: "ui:home" }]];
+
+async function closeCandidates() {
+  try {
+    const rows = await getCloseCandidates();
+    if (rows.every(row => !row.needs_refresh)) return sortPositions(rows);
+  } catch {
+    // Use the normal discovery path if the provider cannot serve the filtered query.
   }
-  const positions = await freshPositions();
-  const position = findPosition(positions, target);
-  if (!position) return render(message, "❌ Posisi tidak ditemukan.", backRow("ui:close"));
-  return render(message, ["⚠️ CONFIRM CLOSE", SEP, `Position #${target}: ${position.pair}`, `Value: ${unit()}${fmt(position.total_value_usd)}`, `PnL: ${positionPnlLabel(position)}`, "", "Liquidity akan ditutup dan residual token di-swap ke SOL.", SEP].join("\n"), [[{ text: "✅ Yes, Close", callback_data: `ui:close_yes:${target}` }], [{ text: "⬅️ Back", callback_data: "ui:close" }]]);
+  return freshPositions();
 }
 
-async function closeTarget(target) {
-  const positions = await freshPositions();
-  if (target === "all") {
-    const results = [];
-    for (const position of positions) {
-      const result = await executeBotClose(position, "Manual Telegram menu close all");
-      results.push(`${result?.success ? "✅" : "❌"} #${position.display_index} ${position.pair || "Position"} — ${result?.success ? "closed + swap processed" : result?.error || "failed"}`);
-    }
-    return ["🔴 CLOSE ALL RESULT", SEP, results.length ? results.join("\n") : "Tidak ada posisi terbuka."].join("\n");
+async function showCloseConfirmation(message, target) {
+  const positions = await closeCandidates();
+  const all = target === "all";
+  const position = all ? null : positions.find(p => p.position === target);
+  if (!positions.length || (!all && !position)) {
+    return render(message, "Posisi tidak ditemukan atau tombol lama. Buka kembali menu Close.", backRow("ui:close"));
   }
-  const position = findPosition(positions, target);
-  if (!position) return "❌ Posisi tidak ditemukan.";
-  const result = await executeBotClose(position, `Manual Telegram menu close #${target}`);
-  return result?.success
-    ? ["✅ POSITION CLOSED", SEP, `#${target} ${position.pair}`, "Close dan swap ke SOL sudah diproses."].join("\n")
-    : ["❌ CLOSE FAILED", SEP, result?.error || "Unknown error"].join("\n");
+  const now = Date.now();
+  for (const [key, request] of closeRequests) if (request.expires <= now) closeRequests.delete(key);
+  const key = randomUUID();
+  closeRequests.set(key, {
+    all, positions: all ? positions : [position], expires: now + 120_000,
+    messageId: message.messageId, userId: message.from?.id,
+  });
+  const info = all
+    ? ["⚠️ CONFIRM CLOSE ALL", SEP, ...positions.map(p => `#${p.display_index} ${p.pair} • ${p.position.slice(0, 8)}…`)]
+    : ["⚠️ CONFIRM CLOSE", SEP, `Position #${position.display_index}: ${position.pair}`, position.position,
+      `Value: ${unit()}${fmt(position.total_value_usd)}`, `PnL: ${positionPnlLabel(position)}`];
+  return render(message, [...info, "", "Liquidity akan ditutup dan residual token di-swap ke SOL.", SEP].join("\n"),
+    [[{ text: all ? "✅ Yes, Close ALL" : "✅ Yes, Close", callback_data: "ui:close_yes:" + key }], [{ text: "⬅️ Back", callback_data: "ui:close" }]]);
+}
+
+async function closeTargets(positions, all, message = null, started = performance.now()) {
+  const lines = [];
+  for (const position of positions) {
+    const target = all ? "all" : String(position.display_index);
+    const reason = message ? `Manual Telegram menu close ${all ? "all" : "#" + target}` : `Manual Telegram /close ${target}`;
+    const result = await executeBotClose(position, reason, null, {
+      messageId: all ? null : message?.messageId,
+      started: all ? performance.now() : started,
+    });
+    if (!all) {
+      if (result.progress) return null;
+      const text = result.dry_run ? "🧪 DRY RUN — posisi tidak ditutup." : "❌ " + (result.error || result.reason || "Close failed");
+      return message ? render(message, text, closeBack) : sendMessage(text);
+    }
+    const swap = result.auto_swap;
+    const status = result.dry_run ? "🧪 DRY RUN" : result.close_submitted ? "⏳ Verifikasi"
+      : !result.success ? "❌ " + (result.error || "Close gagal")
+      : swap?.recovery_queued ? "🔁 Recovery" : !swap?.success ? "⚠️ Cek swap"
+      : swap.skipped ? "✅ Closed" : "✅ Closed + SOL";
+    lines.push(`#${position.display_index} ${position.pair || "Position"} — ${status}`);
+  }
+  const text = ["🔴 CLOSE ALL RESULT", SEP, lines.join("\n") || "Tidak ada posisi terbuka."].join("\n");
+  return message ? render(message, text, closeBack) : sendMessage(text);
+}
+
+async function confirmClose(message, key) {
+  const request = closeRequests.get(key);
+  if (!request || request.expires <= Date.now() || request.userId !== message.from?.id || request.messageId !== message.messageId) {
+    return sendMessage("Konfirmasi tidak berlaku. Buka kembali menu Close.");
+  }
+  closeRequests.delete(key);
+  return closeTargets(request.positions, request.all, message);
 }
 
 async function showBalance(message) {
@@ -493,6 +537,11 @@ async function handleCallback(message) {
   const data = String(message.callbackData || message.text || "");
   const parts = data.split(":");
   const action = parts[1];
+  if (action !== "close_yes") {
+    for (const [key, request] of closeRequests) {
+      if (request.messageId === message.messageId && request.userId === message.from?.id) closeRequests.delete(key);
+    }
+  }
   if (action === "home") return showHome(message);
   if (action === "positions") return showPositions(message);
   if (action === "pos") return showPosition(message, parts[2]);
@@ -500,16 +549,8 @@ async function handleCallback(message) {
   if (action === "strategy") return showStrategy(message);
   if (action === "flips") return showFlips(message);
   if (action === "close" || action === "close_ask" || action === "close_yes") {
-    // Current buttons use ui:close_ask:<target> and ui:close_yes:<target>.
-    // Keep accepting the older ui:close:ask:<target> format as well.
-    const isAsk = action === "close_ask" || parts[2] === "ask";
-    const isYes = action === "close_yes" || parts[2] === "yes";
-    const target = action === "close_ask" || action === "close_yes" ? parts[2] : parts[3];
-    if (isAsk) return showCloseConfirmation(message, target);
-    if (isYes) {
-      const result = await closeTarget(target);
-      return render(message, result, [[{ text: "📊 Positions", callback_data: "ui:positions" }], [{ text: "⬅️ Main Menu", callback_data: "ui:home" }]]);
-    }
+    if (action === "close_ask") return showCloseConfirmation(message, parts[2]);
+    if (action === "close_yes") return confirmClose(message, parts[2]);
     return showClose(message);
   }
   if (action === "balance") return showBalance(message);
@@ -566,26 +607,19 @@ async function handleCallback(message) {
 }
 
 async function directClose(argument) {
-  const positions = await freshPositions();
-  if (String(argument).toLowerCase() === "all") {
-    const lines = [];
-    for (const position of positions) {
-      const result = await executeBotClose(position, "Manual Telegram /close all");
-      lines.push(`${result?.success ? "✅" : "❌"} #${position.display_index} ${position.pair || "Position"}`);
-    }
-    return ["🔴 CLOSE ALL FINISHED", SEP, lines.join("\n") || "Tidak ada posisi terbuka."].join("\n");
-  }
+  const started = performance.now();
+  const positions = await closeCandidates();
+  if (argument.toLowerCase() === "all") return closeTargets(positions, true);
   const position = findPosition(positions, argument);
-  if (!position) return "❌ Nomor posisi tidak valid.";
-  const result = await executeBotClose(position, `Manual Telegram /close ${argument}`);
-  return result?.success ? `✅ Position #${argument} closed dan swap SOL diproses.` : `❌ Close failed: ${result?.error || "unknown"}`;
+  if (!position) return sendMessage("❌ Nomor posisi tidak valid.");
+  return closeTargets([position], false, null, started);
 }
 
 export async function handleTelegramUpdate(message, controls = {}) {
   try {
     if (message?.isCallback) {
-      await answerCallbackQuery(message.callbackQueryId);
-      return handleCallback(message);
+      void answerCallbackQuery(message.callbackQueryId).catch(() => {});
+      return await handleCallback(message);
     }
     const text = String(message?.text || "").trim();
     if (!text) return null;
@@ -622,7 +656,7 @@ export async function handleTelegramUpdate(message, controls = {}) {
       return sendMessage(`🧪 Dry-run ${process.env.DRY_RUN === "true" ? "enabled" : "disabled"}.`);
     }
     const closeMatch = text.match(/^\/close\s+(all|\d+)$/i);
-    if (closeMatch) return sendMessage(await directClose(closeMatch[1]));
+    if (closeMatch) return await directClose(closeMatch[1]);
     const claimMatch = text.match(/^\/claim\s+(all|\d+)$/i);
     if (claimMatch) {
       const positions = await freshPositions();

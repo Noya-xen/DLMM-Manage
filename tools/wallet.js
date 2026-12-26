@@ -25,6 +25,20 @@ function getConnection() {
 
 const JUPITER_SWAP_V2_API = "https://api.jup.ag/swap/v2";
 
+// A second close or a recovery for this mint must not change the balance
+// between another position's pre-close read and its exit swap.
+const mintTasks = new Map();
+export async function withExitMint(mint, task) {
+  const previous = mintTasks.get(mint);
+  const current = Promise.resolve(previous).catch(() => {}).then(task);
+  mintTasks.set(mint, current);
+  try {
+    return await current;
+  } finally {
+    if (mintTasks.get(mint) === current) mintTasks.delete(mint);
+  }
+}
+
 /**
  * Get current wallet balances: SOL, USDC, and all SPL tokens using Helius Wallet API.
  * Returns USD-denominated values provided by Helius.
@@ -180,6 +194,36 @@ export function normalizeMint(mint) {
     return SOL_MINT;
   }
   return mint;
+}
+
+// Query just the exiting mint. A lagging RPC must not be mistaken for
+// a zero withdrawal, especially for a multi-transaction close.
+export async function getExitTokenBalance(mint, minSlot = 0) {
+  const result = await getConnection().getParsedTokenAccountsByOwner(
+    getWallet().publicKey, { mint: new PublicKey(mint) }, "confirmed",
+  );
+  if (minSlot && !(result.context?.slot >= minSlot)) throw new Error("Token balance is behind the close slot");
+  let raw = 0n;
+  let decimals = null;
+  for (const { account } of result.value) {
+    const info = account?.data?.parsed?.info;
+    const token = info?.tokenAmount;
+    if (info?.mint !== mint || !/^\d+$/.test(token?.amount) || !Number.isInteger(token.decimals)
+      || token.decimals < 0 || token.decimals > 255 || (decimals != null && decimals !== token.decimals)) {
+      throw new Error("Token balance unavailable");
+    }
+    decimals = token.decimals;
+    raw += BigInt(token.amount);
+  }
+  return { raw: raw.toString(), decimals: decimals ?? 0 };
+}
+
+// Preserve the exact number of atomic units for Jupiter and recovery.
+export function exitSwapAmount(balance, beforeRaw = "0", capRaw = null) {
+  let units = BigInt(balance.raw) - BigInt(beforeRaw);
+  if (capRaw != null && units > BigInt(capRaw)) units = BigInt(capRaw);
+  if (units < 0n) units = 0n;
+  return { amount: Number(units) / 10 ** balance.decimals, amount_raw: units.toString() };
 }
 
 export async function getOnChainTokenBalance(mint) {
@@ -359,6 +403,7 @@ export async function swapToken({
   input_mint,
   output_mint,
   amount,
+  amount_raw = null,
   slippageBps = 2500, // 25% default for emergency
 }) {
   input_mint  = normalizeMint(input_mint);
@@ -378,12 +423,17 @@ export async function swapToken({
     const connection = getConnection();
 
     // ─── Convert to smallest unit ──────────────────────────────
-    let decimals = 9; // SOL default
-    if (input_mint !== config.tokens.SOL) {
-      const mintInfo = await connection.getParsedAccountInfo(new PublicKey(input_mint));
-      decimals = mintInfo.value?.data?.parsed?.info?.decimals ?? 9;
+    let amountStr = amount_raw;
+    if (amountStr == null) {
+      let decimals = 9;
+      if (input_mint !== config.tokens.SOL) {
+        const mintInfo = await connection.getParsedAccountInfo(new PublicKey(input_mint));
+        decimals = mintInfo.value?.data?.parsed?.info?.decimals;
+        if (!Number.isInteger(decimals)) throw new Error("Cannot determine input token decimals");
+      }
+      amountStr = Math.floor(amount * 10 ** decimals).toString();
     }
-    const amountStr = Math.floor(amount * Math.pow(10, decimals)).toString();
+    if (!/^[1-9]\d*$/.test(amountStr)) throw new Error("Invalid atomic swap amount");
 
     // ─── Get Swap V2 order (unsigned tx + requestId) ───────────
     const search = new URLSearchParams({

@@ -6,7 +6,7 @@ import { getMyPositions } from "./tools/dlmm.js";
 import { getTrackedPosition } from "./state.js";
 import { runManagementCycle } from "./manager.js";
 import { evaluateExitRule } from "./exit-rules.js";
-import { executeBotClose } from "./execution.js";
+import { executeBotClose, drainCloseReports } from "./execution.js";
 import { runSwapRecovery } from "./recovery.js";
 import { recordWalletSnapshot } from "./wallet-history.js";
 import { buildDailyBriefing } from "./briefing.js";
@@ -71,6 +71,7 @@ async function shutdown(signal) {
     else clearInterval(timer);
   }
   stopPolling();
+  await drainCloseReports();
   log("shutdown", `Manager stopped: ${signal}`);
   process.exit(0);
 }

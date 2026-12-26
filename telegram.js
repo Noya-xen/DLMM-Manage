@@ -94,6 +94,7 @@ async function postTelegramRaw(method, body) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) {
       const err = await res.text();
@@ -634,7 +635,32 @@ function fmtPerformanceEvent(event = null) {
   return "";
 }
 
-export async function notifyClose({ position = null, pair, pnlValue, pnlUsd, pnlPct, pnlUnit = "USD", reason, autoSwap, meta = {}, cooldowns = [], performanceEvent = null }) {
+// Serialize edits to one status message, without making the swap wait for Telegram.
+export function startCloseProgress(position, reason, messageId = null) {
+  const returnButtons = messageId ? [[
+    { text: "📊 Positions", callback_data: "ui:positions" },
+    { text: "⬅️ Main Menu", callback_data: "ui:home" },
+  ]] : null;
+  const label = [position.display_index ? "#" + position.display_index : "", position.pair || position.position.slice(0, 8)]
+    .filter(Boolean).join(" ");
+  let chain = Promise.resolve();
+  function update(status, detail, done = false) {
+    const text = [status + " | " + label, detail, "⚡ " + reason].join("\n");
+    chain = chain.then(async () => {
+      if (messageId && await editMessageWithButtons(text, messageId, done && returnButtons ? returnButtons : [])) return;
+      const sent = await sendMessage(text);
+      messageId = sent?.result?.message_id ?? null;
+    }).catch(error => log("telegram_error", error.message));
+    return chain;
+  }
+  update("🔴 CLOSING", "⏳ Memeriksa posisi dan menarik liquidity…");
+  return {
+    update,
+    finish: data => chain.then(() => notifyClose({ ...data, messageId, returnButtons })),
+  };
+}
+
+export async function notifyClose({ position = null, pair, pnlValue, pnlUsd, pnlPct, pnlUnit = "USD", reason, autoSwap, meta = {}, cooldowns = [], performanceEvent = null, messageId = null, timing = null, estimated = false, returnButtons = null }) {
   const value = pnlValue ?? pnlUsd ?? 0;
   const sign = value >= 0 ? "+" : "";
   const valueLabel = pnlUnit === "SOL"
@@ -667,16 +693,20 @@ export async function notifyClose({ position = null, pair, pnlValue, pnlUsd, pnl
   const metaLine = metaParts.length ? `\n📈 Meta: ${metaParts.join(" | ")}` : "";
   const cooldownLine = fmtCooldownSummary(cooldowns);
   const performanceLine = fmtPerformanceEvent(performanceEvent);
+  const timingLine = timing
+    ? `\n⏱ Close ${timing.close}s | ${autoSwap?.success && !autoSwap.skipped ? "Close + swap" : "Proses"} ${timing.total}s`
+    : "";
+  const safePair = String(pair).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const html =
-    `${statusIcon} <b>CLOSED</b> | ${pair}\n` +
-    `💵 PnL: ${valueLabel} (${pctSign}${fmtClosePct(pnlPct ?? 0)})\n` +
+    `${statusIcon} <b>CLOSED</b> | ${safePair}\n` +
+    `💵 PnL${estimated ? " (estimasi)" : ""}: ${valueLabel} (${pctSign}${fmtClosePct(pnlPct ?? 0)})\n` +
     `⚡ Exit: <b>${safeReason}</b>\n` +
     `🕒 Duration: ${fmtCloseDuration(meta.durationMinutes)} | ${fmtRangeHealth(meta)}` +
     metaLine +
     cooldownLine +
     performanceLine +
     `\n${swapLine}` +
-    recoveryLine;
+    recoveryLine + timingLine;
   const outboxId = queueCriticalNotification(
     position ? `close:${position}` : `close:${pair}:${Date.now()}`,
     html,
@@ -684,7 +714,11 @@ export async function notifyClose({ position = null, pair, pnlValue, pnlUsd, pnl
   );
   if (outboxId) _criticalNotificationsInFlight.add(outboxId);
   try {
-    const sent = await sendCriticalHTML(html, `Close ${pair}`);
+    const edited = messageId && await postTelegram("editMessageText", {
+      message_id: messageId, text: redactLogText(html).slice(0, 4096), parse_mode: "HTML",
+      ...(returnButtons ? { reply_markup: { inline_keyboard: returnButtons } } : {}),
+    });
+    const sent = edited || await sendCriticalHTML(html, `Close ${pair}`);
     if (sent) completeCriticalNotification(outboxId);
     else if (outboxId) log("telegram_warn", `Close notification queued for retry: ${outboxId}`);
     return sent;

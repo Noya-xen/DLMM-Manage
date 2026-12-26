@@ -33,7 +33,7 @@ import { recordPerformance } from "../lessons.js";
 // cooldown and blacklist decisions are intentionally absent.
 const isBaseMintOnCooldown = () => false;
 const isPoolOnCooldown = () => false;
-import { normalizeMint, swapToken, swapWalletTokenToSolWithRetry } from "./wallet.js";
+import { getExitTokenBalance, normalizeMint, swapToken, swapWalletTokenToSolWithRetry } from "./wallet.js";
 import { appendDecision } from "../decision-log.js";
 import { getAndClearStagedSignals } from "../signal-tracker.js";
 import { computePositions, isClosedPnlSuspicious, readFeeTvl24h } from "./pnl.js";
@@ -1073,6 +1073,34 @@ const INTENTIONAL_CLOSE_TTL = 5 * 60_000;
 let _consecutiveEmptyApiCount = 0; // tracks how many times API returned 0 consecutively
 const GHOST_CLOSE_MAX_CONSECUTIVE = 5; // allow sync after this many consecutive 0-position API responses
 
+// Owner-filtered position addresses only. No quotes, PnL or price API calls.
+export async function getCloseCandidates(minSlot = 0) {
+  const sdk = require("@meteora-ag/dlmm");
+  const wallet = getWallet().publicKey;
+  const accounts = await getConnection().getProgramAccounts(
+    new PublicKey(sdk.LBCLMM_PROGRAM_IDS["mainnet-beta"]), {
+      commitment: "confirmed",
+      ...(minSlot ? { minContextSlot: minSlot } : {}),
+      filters: [sdk.positionV2Filter(), sdk.positionOwnerFilter(wallet)],
+      dataSlice: { offset: 8, length: 32 },
+    },
+  );
+  const tracked = new Map(getTrackedPositions(true).map(p => [p.position, p]));
+  const cached = new Map((_positionsCache?.positions || []).map(p => [p.position, p]));
+  return accounts.map(({ pubkey, account }) => {
+    const position = pubkey.toBase58();
+    const pool = new PublicKey(account.data).toBase58();
+    const known = tracked.get(position);
+    const snapshot = cached.get(position);
+    return {
+      ...snapshot, position, pool,
+      pair: snapshot?.pair || known?.pool_name || position.slice(0, 8),
+      base_mint: snapshot?.base_mint || known?.base_mint || null,
+      needs_refresh: !known || known.pool !== pool || !snapshot,
+    };
+  });
+}
+
 // Fetch current TVL for a pool (used by whale exit guard)
 const _poolTvlCache = new Map();
 const POOL_TVL_CACHE_TTL_MS = 30_000;
@@ -1322,31 +1350,23 @@ function handleRpcGhostClose(entry) {
       : "Position closed manually on Meteora";
     const baseMint = entry.close_submitted_base_mint || entry.base_mint || null;
 
-    if (submittedByBot) {
-      finalizeSubmittedClose(entry.position, reason);
-    } else {
-      classifyGhostClose(entry.position, reason);
-      // Preserve the last available manual-close PnL for the deterministic
-      // SOL reports. This records history only; it does not trigger a swap.
-      try {
-        await recordPerformanceFromSnapshot({
-          tracked: entry,
-          snapshot,
-          positionAddress: entry.position,
-          poolAddress: entry.pool,
-          poolName: fallbackPair,
-          baseMint,
-          reason,
-        });
-      } catch (error) {
-        log("performance_warn", `Manual close performance record failed for ${entry.position.slice(0, 8)}: ${error.message}`);
-      }
+    if (submittedByBot) finalizeSubmittedClose(entry.position, reason);
+    else classifyGhostClose(entry.position, reason);
+    // A late confirmation must still count once in the daily report.
+    try {
+      await recordPerformanceFromSnapshot({
+        tracked: entry, snapshot, positionAddress: entry.position,
+        poolAddress: entry.pool, poolName: fallbackPair, baseMint, reason,
+        recordedAt: entry.close_submitted_at || undefined,
+      });
+    } catch (error) {
+      log("performance_warn", `Close performance record failed for ${entry.position.slice(0, 8)}: ${error.message}`);
     }
 
     // A close performed directly in Meteora is external to this bot. It is
     // recorded and reported, but never closed again and never swapped here.
     const autoSwap = submittedByBot
-      ? { success: true, skipped: true, reason: "Bot close already handled separately" }
+      ? { success: false, error: "Close baru terverifikasi. Status swap belum diketahui, cek saldo token." }
       : { success: true, skipped: true, manual: true, reason: "Manual Meteora close; no bot action" };
 
     const pair = await resolvePoolDisplayNameAsync({
@@ -1360,6 +1380,7 @@ function handleRpcGhostClose(entry) {
       pair,
       pnlValue: snapshot?.pnl_usd ?? entry.last_pnl_usd ?? 0,
       pnlPct: snapshot?.pnl_pct ?? entry.last_pnl_pct ?? 0,
+      estimated: true,
       pnlUnit: config.management.solMode ? "SOL" : "USD",
       reason,
       autoSwap,
@@ -1934,6 +1955,9 @@ export async function getExistingPositionMints({ position_address }) {
 
 export async function addTokenLiquidityToExistingPosition({ position_address, token_mint, amount, slippageBps = 500 }) {
   const positionAddress = normalizeMint(position_address);
+  if (_closingPositions.has(positionAddress) || getTrackedPosition(positionAddress)?.closed) {
+    return { success: false, error: "Position is closing or already closed" };
+  }
   const tokenMint = normalizeMint(token_mint);
   const numericAmount = Number(amount);
   if (!positionAddress || !tokenMint || !(numericAmount > 0)) {
@@ -1997,7 +2021,7 @@ export async function addTokenLiquidityToExistingPosition({ position_address, to
 }
 
 // ─── Close Position ────────────────────────────────────────────
-async function recordPerformanceFromSnapshot({ tracked, snapshot, positionAddress, poolAddress, poolName, baseMint, reason }) {
+async function recordPerformanceFromSnapshot({ tracked, snapshot, positionAddress, poolAddress, poolName, baseMint, reason, pending = false, recordedAt }) {
   const deployedAt = tracked?.deployed_at || snapshot?.deployed_at || null;
   const deployedAtMs = deployedAt ? new Date(deployedAt).getTime() : Date.now();
   const minutesHeld = Math.max(0, Math.floor((Date.now() - deployedAtMs) / 60000));
@@ -2022,6 +2046,9 @@ async function recordPerformanceFromSnapshot({ tracked, snapshot, positionAddres
 
   return safelyRecordPerformance({
     position: positionAddress,
+    recorded_at: recordedAt,
+    pnl_pending: pending,
+    pnl_estimated: true,
     pool: poolAddress?.toString?.() || poolAddress,
     pool_name: poolName,
     base_mint: baseMint || tracked?.base_mint || null,
@@ -2083,13 +2110,14 @@ function safelyRecordClose(positionAddress, reason) {
 
 async function getPositionAccountCloseStatus(positionAddress) {
   try {
-    const account = await getConnection().getAccountInfo(
+    const { value: account, context } = await getConnection().getAccountInfoAndContext(
       new PublicKey(positionAddress),
       "confirmed",
     );
     return {
       known: true,
       closed: account == null,
+      slot: context.slot,
       owner: account?.owner?.toString?.() || null,
     };
   } catch (error) {
@@ -2106,7 +2134,7 @@ async function verifyPositionAccountClosed(positionAddress, {
   for (let attempt = 1; attempt <= attempts; attempt++) {
     lastStatus = await getPositionAccountCloseStatus(positionAddress);
     if (lastStatus.known && lastStatus.closed) {
-      return { confirmed: true, attempts: attempt };
+      return { confirmed: true, attempts: attempt, slot: lastStatus.slot };
     }
     if (lastStatus.known) {
       log("close_warn", `${label}: position account still exists on-chain (attempt ${attempt}/${attempts})`);
@@ -2122,7 +2150,7 @@ async function verifyPositionAccountClosed(positionAddress, {
   };
 }
 
-export async function closePosition({ position_address, reason, skip_swap = false, emergency = false, expectedShares = null }) {
+export async function closePosition({ position_address, reason, skip_swap = false, emergency = false, expectedShares = null, snapshot = null }) {
   position_address = normalizeMint(position_address);
   if (_closingPositions.has(position_address)) {
     return {
@@ -2180,15 +2208,16 @@ export async function closePosition({ position_address, reason, skip_swap = fals
     log("close_warn", `Local false-close repaired for ${position_address}; retrying the on-chain close`);
   }
   _closingPositions.set(position_address, Date.now());
-  let preCloseSnapshot = _positionsCache?.positions?.find((p) => p.position === position_address) ?? null;
+  let preCloseSnapshot = snapshot?.position === position_address ? snapshot
+    : _positionsCache?.positions?.find((p) => p.position === position_address) ?? null;
   let directAutoSwap = null;
 
   try {
     log("close", `Closing position: ${position_address}`);
     const wallet = getWallet();
     const poolAddress = await lookupPoolForPosition(position_address, wallet.publicKey.toString());
-    const poolMeta = await getPoolMetadata(poolAddress);
-    if (!preCloseSnapshot) {
+    const poolMeta = tracked?.pool_name || preCloseSnapshot?.pair ? null : await getPoolMetadata(poolAddress);
+    if (!preCloseSnapshot && !skip_swap) {
       const beforeClose = await getMyPositions({ force: true, silent: true }).catch(() => null);
       preCloseSnapshot = beforeClose?.positions?.find((position) => position.position === position_address) || null;
     }
@@ -2571,113 +2600,68 @@ export async function closePosition({ position_address, reason, skip_swap = fals
     const directBaseMint = getVerifiedSolPairBaseMint(pool, tracked?.base_mint, "direct close");
 
     const positionPubKey = new PublicKey(position_address);
-    const claimTxHashes = [];
-    const closeTxHashes = [];
-    const deferProfitExit = () => {
+    const [target, beforeBalance] = await Promise.all([
+      pool.getPosition(positionPubKey),
+      skip_swap && directBaseMint ? getExitTokenBalance(directBaseMint).catch(error => {
+        log("close_warn", `Pre-close balance unavailable: ${error.message}`);
+        return null;
+      }) : null,
+    ]);
+    const processed = target?.positionData;
+    if (target?.publicKey?.toString() !== position_address || processed?.owner?.toString() !== wallet.publicKey.toString()) {
+      throw new Error("Position address or owner mismatch");
+    }
+    const shares = positionShares(processed.positionBinData);
+    if (expectedShares && shares !== expectedShares) {
       _positionsCacheAt = 0;
       log("pnl_sync", `${position_address.slice(0, 8)}: liquidity changed or unavailable before close`);
-      return { success: false, pnl_deferred: true, reason: "Memeriksa ulang likuiditas posisi", claim_txs: claimTxHashes };
-    };
-
-    // ─── Step 1: Claim Fees (to clear account state) ───────────
-    const recentlyClaimed = tracked?.last_claim_at && (Date.now() - new Date(tracked.last_claim_at).getTime()) < 60_000;
-    try {
-      if (recentlyClaimed) {
-        log("close", `Step 1: Skipping claim — fees already claimed ${Math.round((Date.now() - new Date(tracked.last_claim_at).getTime()) / 1000)}s ago`);
-      } else {
-        log("close", `Step 1: Claiming fees for ${position_address}`);
-        const positionData = await pool.getPosition(positionPubKey);
-        if (expectedShares && positionShares(positionData?.positionData?.positionBinData) !== expectedShares) {
-          return deferProfitExit();
-        }
-        const claimTxs = await pool.claimSwapFee({
-          owner: wallet.publicKey,
-          position: positionData,
-        });
-        if (claimTxs && claimTxs.length > 0) {
-          for (const tx of claimTxs) {
-            const claimHash = await sendAndConfirmTransaction(getConnection(), tx, [wallet]);
-            claimTxHashes.push(claimHash);
-          }
-          log("close", `Step 1 OK (claim only): ${claimTxHashes.join(", ")}`);
-        }
-      }
-    } catch (e) {
-      log("close_warn", `Step 1 (Claim) failed or nothing to claim: ${e.message}`);
+      return { success: false, pnl_deferred: true, reason: "Memeriksa ulang likuiditas posisi" };
     }
-
-    // ─── Step 2: Remove Liquidity & Close ──────────────────────
-    let hasLiquidity = false;
-    let closeFromBinId = -887272;
-    let closeToBinId = 887272;
-    try {
-      const positionDataForClose = await pool.getPosition(positionPubKey);
-      const processed = positionDataForClose?.positionData;
-      if (expectedShares && positionShares(processed?.positionBinData) !== expectedShares) {
-        return deferProfitExit();
-      }
-      if (processed) {
-        closeFromBinId = processed.lowerBinId ?? closeFromBinId;
-        closeToBinId = processed.upperBinId ?? closeToBinId;
-        const bins = Array.isArray(processed.positionBinData) ? processed.positionBinData : [];
-        hasLiquidity = bins.some((bin) => new BN(bin.positionLiquidity || "0").gt(new BN(0)));
-      }
-    } catch (e) {
-      log("close_warn", `Could not check liquidity state: ${e.message}`);
-      if (expectedShares) return deferProfitExit();
-    }
-
-    if (hasLiquidity) {
-      log("close", `Step 2: Removing liquidity and closing account`);
-      const closeTx = await pool.removeLiquidity({
+    if (shares == null) throw new Error("Cannot verify position liquidity");
+    const pending = [processed.feeX, processed.feeY, processed.rewardOne, processed.rewardTwo];
+    const hasPending = pending.some(amount => amount != null && !new BN(amount.toString()).isZero());
+    const claimAndClose = shares !== "0" || hasPending;
+    const tokenIsX = directBaseMint === pool.lbPair.tokenXMint.toString();
+    const expectsToken = !!directBaseMint && (
+      Number(tokenIsX ? processed.totalXAmount : processed.totalYAmount) > 0 ||
+      Number(tokenIsX ? processed.feeX : processed.feeY) > 0
+    );
+    let closeTx;
+    if (claimAndClose) {
+      // SDK 1.9.4 includes fee/reward-only bins in the full removal range.
+      // It appends claimFee2, claimReward2 and closePositionIfEmpty per chunk.
+      log("close", shares !== "0" ? "Removing liquidity, claiming fees and closing" : "Claiming remaining fees/rewards and closing");
+      closeTx = await pool.removeLiquidity({
         user: wallet.publicKey,
         position: positionPubKey,
-        fromBinId: closeFromBinId,
-        toBinId: closeToBinId,
+        fromBinId: processed.lowerBinId,
+        toBinId: processed.upperBinId,
         bps: new BN(10000),
         shouldClaimAndClose: true,
       });
-
-      for (const tx of Array.isArray(closeTx) ? closeTx : [closeTx]) {
-        const txHash = await sendAndConfirmTransaction(getConnection(), tx, [wallet]);
-        closeTxHashes.push(txHash);
-      }
     } else {
-      log("close", `Step 2: No position liquidity detected, closing account`);
-      const closeTx = await pool.closePosition({
-        owner: wallet.publicKey,
-        position: { publicKey: positionPubKey },
-      });
-      const txHash = await sendAndConfirmTransaction(getConnection(), closeTx, [wallet]);
-      closeTxHashes.push(txHash);
+      // removeLiquidity requires at least one bin with shares, fees or rewards.
+      if (pending.some(value => value == null)) throw new Error("Cannot verify pending fees and rewards");
+      closeTx = await pool.closePosition({ owner: wallet.publicKey, position: { publicKey: positionPubKey } });
     }
-    const txHashes = [...claimTxHashes, ...closeTxHashes];
-    log("close", `Step 2 OK (close only): ${closeTxHashes.join(", ") || "none"}`);
-    log("close", `SUCCESS txs: ${txHashes.join(", ")}`);
-    recordCloseSubmitted(position_address, {
-      reason: reason || "agent decision",
-      txs: txHashes,
-      base_mint: directBaseMint,
-    });
+    const transactions = Array.isArray(closeTx) ? closeTx : [closeTx];
+    if (!transactions.length || !transactions.every(Boolean)) throw new Error("SDK returned no close transaction");
+    const closeTxHashes = [];
+    for (const tx of transactions) {
+      closeTxHashes.push(await sendAndConfirmTransaction(getConnection(), tx, [wallet], { commitment: "confirmed" }));
+    }
+    const txHashes = closeTxHashes;
+    const claimTxHashes = [];
+    log("close", `Close transactions confirmed: ${txHashes.join(", ")}`);
+    try {
+      recordCloseSubmitted(position_address, {
+        reason: reason || "manager close", txs: txHashes, base_mint: directBaseMint,
+      });
+    } catch (error) {
+      log("close_warn", `Could not persist submission, continuing on-chain verification: ${error.message}`);
+    }
 
-    // ─── Step 3: Auto-Swap Residual Base Token ─────────────────
-    if (!skip_swap) try {
-      directAutoSwap = await swapWalletTokenToSolWithRetry({
-        inputMint: directBaseMint,
-        attempts: 4,
-        initialDelayMs: 1000,
-      });
-      if (directAutoSwap.success) {
-        log("close", `Step 3 OK: ${directAutoSwap.reason}.`);
-      } else {
-        log("close_warn", `Step 3 incomplete: ${directAutoSwap.error}; remaining=${directAutoSwap.remaining_balance ?? "unknown"}`);
-      }
-    } catch (e) {
-      log("close_warn", `Step 3 (Auto-Swap) failed: ${e.message}`);
-    }
-    // Wait for RPC to reflect withdrawn balances before returning — prevents
-    // agent from seeing zero balance when attempting post-close swap
-    await new Promise(r => setTimeout(r, 5000));
+    // Verify immediately. Only retry when the RPC has not observed the close.
     _positionsCacheAt = 0;
 
     const directVerification = await verifyPositionAccountClosed(position_address, {
@@ -2688,24 +2672,13 @@ export async function closePosition({ position_address, reason, skip_swap = fals
 
     if (!directVerification.confirmed) {
       log("close_error", "Direct close transactions returned but the position remains unconfirmed; local state stays open");
-      if (!skip_swap && directBaseMint) {
-        enqueueSwapRecovery({
-          position: position_address,
-          pool: poolAddress,
-          pool_name: closeDisplayName,
-          base_mint: directBaseMint,
-          reason: reason || "agent decision",
-          error: directVerification.verification_error || "Close account verification pending",
-          delay_ms: 15_000,
-        });
-      }
       return {
         success: false,
         retryable: true,
         close_submitted: true,
         error: directVerification.account_exists
-          ? "Close transactions returned, but the position account still exists on-chain. It will be retried."
-          : `Close transactions returned, but on-chain verification failed: ${directVerification.verification_error}`,
+          ? "Akun posisi masih terdeteksi setelah 4 pemeriksaan. Swap belum dijalankan. Cek kembali posisi."
+          : `Close belum terverifikasi. Swap belum dijalankan. Cek kembali posisi. RPC: ${directVerification.verification_error}`,
         position: position_address,
         pool: poolAddress,
         claim_txs: claimTxHashes,
@@ -2716,7 +2689,15 @@ export async function closePosition({ position_address, reason, skip_swap = fals
       };
     }
 
-    safelyRecordClose(position_address, reason || "agent decision");
+    safelyRecordClose(position_address, reason || "manager close");
+
+    if (!skip_swap && directBaseMint) {
+      try {
+        directAutoSwap = await swapWalletTokenToSolWithRetry({ inputMint: directBaseMint, attempts: 4 });
+      } catch (error) {
+        log("close_warn", `Auto-swap failed: ${error.message}`);
+      }
+    }
 
     // Mark as intentionally closed — bypasses ghost-close protection for 5 min
     _intentionallyClosedPositions.set(position_address, Date.now());
@@ -2731,7 +2712,7 @@ export async function closePosition({ position_address, reason, skip_swap = fals
       };
     }
 
-    // Record performance for learning
+    // Keep the close timestamp even if the indexer settles after midnight.
     if (tracked) {
       const deployedAt = new Date(tracked.deployed_at).getTime();
       const minutesHeld = Math.floor((Date.now() - deployedAt) / 60000);
@@ -2741,119 +2722,136 @@ export async function closePosition({ position_address, reason, skip_swap = fals
         minutesOOR = Math.floor((Date.now() - new Date(tracked.out_of_range_since).getTime()) / 60000);
       }
 
-      // Fetch closed PnL from API — authoritative source after withdrawal settles
-      let pnlUsd = 0;
-      let pnlPct = 0;
-      let pnlSol = 0;
-      let pnlSolPct = 0;
-      let finalValueUsd = 0;
-      let initialUsd = 0;
-      let feesUsd = tracked.total_fees_claimed_usd || 0;
-      let finalValueSol = 0;
-      let initialSol = 0;
-      let feesSol = 0;
-      let solMetricsAvailable = false;
-      try {
-        const closedUrl = `https://dlmm.datapi.meteora.ag/positions/${poolAddress}/pnl?user=${wallet.publicKey.toString()}&status=closed&pageSize=50&page=1`;
-        for (let attempt = 0; attempt < 6; attempt++) {
-          const res = await fetch(closedUrl);
-          if (res.ok) {
-            const data = await res.json();
-            const posEntry = (data.positions || []).find(p => p.positionAddress === position_address);
-            if (posEntry) {
-              const nextPnlUsd = parseFloat(posEntry.pnlUsd || 0);
-              const nextPnlPct = parseFloat(posEntry.pnlPctChange || 0);
-              const nextPnlSol = parseFloat(posEntry.pnlSol || 0);
-              const nextPnlSolPct = parseFloat(posEntry.pnlSolPctChange || 0);
-              const nextFinalValueUsd = parseFloat(posEntry.allTimeWithdrawals?.total?.usd || 0);
-              const nextInitialUsd = parseFloat(posEntry.allTimeDeposits?.total?.usd || 0);
-              const nextFeesUsd = parseFloat(posEntry.allTimeFees?.total?.usd || 0) || feesUsd;
-              const nextFinalValueSol = parseFloat(posEntry.allTimeWithdrawals?.total?.sol || 0);
-              const nextInitialSol = parseFloat(posEntry.allTimeDeposits?.total?.sol || 0);
-              const nextFeesSol = parseFloat(posEntry.allTimeFees?.total?.sol || 0);
+      const confirmedAt = new Date().toISOString();
+      const settle = async () => {
+        // Keep a durable estimate while the authoritative PnL is still indexing.
+        // Finalization replaces this same entry rather than counting it twice.
+        if (_preCloseSnapshot) {
+          await recordPerformanceFromSnapshot({
+            tracked, snapshot: _preCloseSnapshot, positionAddress: position_address,
+            poolAddress, poolName: closeDisplayName, baseMint: directBaseMint,
+            reason, pending: true, recordedAt: confirmedAt,
+          });
+        }
+        // Fetch closed PnL from API — authoritative source after withdrawal settles
+        let pnlUsd = 0;
+        let pnlPct = 0;
+        let pnlSol = 0;
+        let pnlSolPct = 0;
+        let finalValueUsd = 0;
+        let initialUsd = 0;
+        let feesUsd = tracked.total_fees_claimed_usd || 0;
+        let finalValueSol = 0;
+        let initialSol = 0;
+        let feesSol = 0;
+        let solMetricsAvailable = false;
+        try {
+          const closedUrl = `https://dlmm.datapi.meteora.ag/positions/${poolAddress}/pnl?user=${wallet.publicKey.toString()}&status=closed&pageSize=50&page=1`;
+          for (let attempt = 0; attempt < 6; attempt++) {
+            const res = await fetch(closedUrl, { signal: AbortSignal.timeout(5_000) });
+            if (res.ok) {
+              const data = await res.json();
+              const posEntry = (data.positions || []).find(p => p.positionAddress === position_address);
+              const withdrawn = posEntry?.allTimeWithdrawals?.total;
+              const settled = shares === "0" || Number(withdrawn?.sol) > 0 || Number(withdrawn?.usd) > 0;
+              if (settled && posEntry?.pnlPctChange != null && (!config.management.solMode || posEntry.pnlSol != null)) {
+                const nextPnlUsd = parseFloat(posEntry.pnlUsd || 0);
+                const nextPnlPct = parseFloat(posEntry.pnlPctChange || 0);
+                const nextPnlSol = parseFloat(posEntry.pnlSol || 0);
+                const nextPnlSolPct = parseFloat(posEntry.pnlSolPctChange || 0);
+                const nextFinalValueUsd = parseFloat(posEntry.allTimeWithdrawals?.total?.usd || 0);
+                const nextInitialUsd = parseFloat(posEntry.allTimeDeposits?.total?.usd || 0);
+                const nextFeesUsd = parseFloat(posEntry.allTimeFees?.total?.usd || 0) || feesUsd;
+                const nextFinalValueSol = parseFloat(posEntry.allTimeWithdrawals?.total?.sol || 0);
+                const nextInitialSol = parseFloat(posEntry.allTimeDeposits?.total?.sol || 0);
+                const nextFeesSol = parseFloat(posEntry.allTimeFees?.total?.sol || 0);
 
-              if (isClosedPnlSuspicious({
-                closedPnlPct: nextPnlPct,
-                snapshotPnlPct: _preCloseSnapshot?.pnl_pct,
-                reason: reason || tracked?.close_reason,
-              })) {
-                log("close_warn", `Rejected unsettled closed PnL for ${position_address.slice(0, 8)} on attempt ${attempt + 1}/6: ${nextPnlPct.toFixed(2)}%`);
+                if (isClosedPnlSuspicious({
+                  closedPnlPct: nextPnlPct,
+                  snapshotPnlPct: _preCloseSnapshot?.pnl_pct,
+                  reason: reason || tracked?.close_reason,
+                })) {
+                  log("close_warn", `Rejected unsettled closed PnL for ${position_address.slice(0, 8)} on attempt ${attempt + 1}/6: ${nextPnlPct.toFixed(2)}%`);
+                } else {
+                  pnlUsd        = nextPnlUsd;
+                  pnlPct        = nextPnlPct;
+                  pnlSol        = nextPnlSol;
+                  pnlSolPct     = nextPnlSolPct;
+                  finalValueUsd = nextFinalValueUsd;
+                  initialUsd    = nextInitialUsd;
+                  feesUsd       = nextFeesUsd;
+                  finalValueSol = nextFinalValueSol;
+                  initialSol    = nextInitialSol;
+                  feesSol       = nextFeesSol;
+                  solMetricsAvailable = true;
+                  log("close", `Closed PnL from API: pnl=${pnlUsd.toFixed(2)} USD (${pnlPct.toFixed(2)}%), withdrawn=${finalValueUsd.toFixed(2)}, deposited=${initialUsd.toFixed(2)}`);
+                  break;
+                }
               } else {
-                pnlUsd        = nextPnlUsd;
-                pnlPct        = nextPnlPct;
-                pnlSol        = nextPnlSol;
-                pnlSolPct     = nextPnlSolPct;
-                finalValueUsd = nextFinalValueUsd;
-                initialUsd    = nextInitialUsd;
-                feesUsd       = nextFeesUsd;
-                finalValueSol = nextFinalValueSol;
-                initialSol    = nextInitialSol;
-                feesSol       = nextFeesSol;
-                solMetricsAvailable = true;
-                log("close", `Closed PnL from API: pnl=${pnlUsd.toFixed(2)} USD (${pnlPct.toFixed(2)}%), withdrawn=${finalValueUsd.toFixed(2)}, deposited=${initialUsd.toFixed(2)}`);
-                break;
+                log("close_warn", `Position not found in status=closed response (attempt ${attempt + 1}/6) — may still be settling`);
               }
-            } else {
-              log("close_warn", `Position not found in status=closed response (attempt ${attempt + 1}/6) — may still be settling`);
             }
+            if (attempt < 5) await new Promise((r) => setTimeout(r, 5000));
           }
-          if (attempt < 5) await new Promise((r) => setTimeout(r, 5000));
+        } catch (e) {
+          log("close_warn", `Closed PnL fetch failed: ${e.message}`);
         }
-      } catch (e) {
-        log("close_warn", `Closed PnL fetch failed: ${e.message}`);
-      }
-      // Fallback to pre-close snapshot if closed API had no data
-      if (finalValueUsd === 0) {
-        const cachedPos = _preCloseSnapshot;
-        if (cachedPos) {
-          pnlUsd        = cachedPos.pnl_true_usd ?? cachedPos.pnl_usd ?? 0;
-          pnlPct        = cachedPos.pnl_pct   ?? 0;
-          if (config.management.solMode) {
-            pnlSol = cachedPos.pnl_usd ?? 0;
-            pnlSolPct = cachedPos.pnl_pct ?? 0;
-            feesSol = (cachedPos.collected_fees_usd || 0) + (cachedPos.unclaimed_fees_usd || 0);
-            finalValueSol = cachedPos.total_value_usd ?? 0;
-            initialSol = Math.max(0, finalValueSol + feesSol - pnlSol);
-            solMetricsAvailable = true;
+        // Fallback to pre-close snapshot if closed API had no data
+        const estimated = !solMetricsAvailable;
+        if (estimated) {
+          const cachedPos = _preCloseSnapshot;
+          if (cachedPos) {
+            pnlUsd        = cachedPos.pnl_true_usd ?? cachedPos.pnl_usd ?? 0;
+            pnlPct        = cachedPos.pnl_pct   ?? 0;
+            if (config.management.solMode) {
+              pnlSol = cachedPos.pnl_usd ?? 0;
+              pnlSolPct = cachedPos.pnl_pct ?? 0;
+              feesSol = (cachedPos.collected_fees_usd || 0) + (cachedPos.unclaimed_fees_usd || 0);
+              finalValueSol = cachedPos.total_value_usd ?? 0;
+              initialSol = Math.max(0, finalValueSol + feesSol - pnlSol);
+              solMetricsAvailable = true;
+            }
+            feesUsd       = (cachedPos.collected_fees_true_usd || 0) + (cachedPos.unclaimed_fees_true_usd || 0);
+            initialUsd    = tracked.initial_value_usd || 0;
+            if (initialUsd > 0) {
+              // Keep fallback internally consistent using USD-only cached metrics.
+              finalValueUsd = Math.max(0, initialUsd + pnlUsd - feesUsd);
+              pnlPct = (pnlUsd / initialUsd) * 100;
+            } else {
+              finalValueUsd = cachedPos.total_value_true_usd ?? cachedPos.total_value_usd ?? 0;
+              initialUsd = Math.max(0, finalValueUsd + feesUsd - pnlUsd);
+            }
+            log("close_warn", `Using pre-close snapshot for PnL fallback because closed API has not settled yet`);
           }
-          feesUsd       = (cachedPos.collected_fees_true_usd || 0) + (cachedPos.unclaimed_fees_true_usd || 0);
-          initialUsd    = tracked.initial_value_usd || 0;
-          if (initialUsd > 0) {
-            // Keep fallback internally consistent using USD-only cached metrics.
-            finalValueUsd = Math.max(0, initialUsd + pnlUsd - feesUsd);
-            pnlPct = (pnlUsd / initialUsd) * 100;
-          } else {
-            finalValueUsd = cachedPos.total_value_true_usd ?? cachedPos.total_value_usd ?? 0;
-            initialUsd = Math.max(0, finalValueUsd + feesUsd - pnlUsd);
-          }
-          log("close_warn", `Using pre-close snapshot for PnL fallback because closed API has not settled yet`);
         }
-      }
 
-      const performanceRecord = await safelyRecordPerformance({
-        position: position_address,
-        pool: poolAddress,
-        pool_name: closeDisplayName,
-        base_mint: directBaseMint,
-        strategy: tracked.strategy,
-        bin_range: tracked.bin_range,
-        bin_step: tracked.bin_step || null,
-        volatility: tracked.volatility || null,
-        fee_tvl_ratio: tracked.fee_tvl_ratio || null,
-        organic_score: tracked.organic_score || null,
-        amount_sol: tracked.amount_sol,
-        deployed_at: tracked.deployed_at,
-        initial_tvl: tracked?.initial_tvl ?? null,
-        initial_mcap: tracked?.initial_mcap ?? null,
-        initial_volume: tracked?.initial_volume ?? null,
-        fees_earned_usd: feesUsd,
-        fees_earned_sol: solMetricsAvailable ? feesSol : null,
-        final_value_usd: finalValueUsd,
-        initial_value_usd: initialUsd,
-        final_value_sol: solMetricsAvailable ? finalValueSol : null,
-        initial_value_sol: solMetricsAvailable ? initialSol : null,
-        pnl_sol: solMetricsAvailable ? pnlSol : null,
-        pnl_sol_pct: solMetricsAvailable ? pnlSolPct : null,
+        const performanceRecord = await safelyRecordPerformance({
+          position: position_address,
+          recorded_at: confirmedAt,
+          pnl_pending: false,
+          pnl_estimated: estimated,
+          pool: poolAddress,
+          pool_name: closeDisplayName,
+          base_mint: directBaseMint,
+          strategy: tracked.strategy,
+          bin_range: tracked.bin_range,
+          bin_step: tracked.bin_step || null,
+          volatility: tracked.volatility || null,
+          fee_tvl_ratio: tracked.fee_tvl_ratio || null,
+          organic_score: tracked.organic_score || null,
+          amount_sol: tracked.amount_sol,
+          deployed_at: tracked.deployed_at,
+          initial_tvl: tracked?.initial_tvl ?? null,
+          initial_mcap: tracked?.initial_mcap ?? null,
+          initial_volume: tracked?.initial_volume ?? null,
+          fees_earned_usd: feesUsd,
+          fees_earned_sol: solMetricsAvailable ? feesSol : null,
+          final_value_usd: finalValueUsd,
+          initial_value_usd: initialUsd,
+          final_value_sol: solMetricsAvailable ? finalValueSol : null,
+          initial_value_sol: solMetricsAvailable ? initialSol : null,
+          pnl_sol: solMetricsAvailable ? pnlSol : null,
+          pnl_sol_pct: solMetricsAvailable ? pnlSolPct : null,
           minutes_in_range: Math.max(0, minutesHeld - totalMinutesOutOfRange(position_address)),
           minutes_held: minutesHeld,
           max_range_depth_pct: tracked?.max_range_depth_pct ?? null,
@@ -2861,54 +2859,68 @@ export async function closePosition({ position_address, reason, skip_swap = fals
           low_yield_deep_range_yield_pct: tracked?.low_yield_deep_range_yield_pct ?? null,
           low_yield_deep_range_depth_pct: tracked?.low_yield_deep_range_depth_pct ?? null,
           range_policy: tracked?.range_policy ?? null,
-          close_reason: reason || "agent decision",
+          close_reason: reason || "manager close",
         }, "direct close");
 
-      safelyAppendDecision({
-        type: "close",
-        actor: "MANAGER",
-        pool: poolAddress,
-        pool_name: closeDisplayName,
-        position: position_address,
-        summary: `Closed at ${pnlPct.toFixed(2)}%`,
-        reason: reason || "agent decision",
-        risks: [
-          minutesOOR > 0 ? `out of range ${minutesOOR}m` : null,
-          tracked.volatility != null ? `volatility ${tracked.volatility}` : null,
-        ].filter(Boolean),
-        metrics: {
+        safelyAppendDecision({
+          type: "close",
+          actor: "MANAGER",
+          pool: poolAddress,
+          pool_name: closeDisplayName,
+          position: position_address,
+          summary: `Closed at ${pnlPct.toFixed(2)}%`,
+          reason: reason || "agent decision",
+          risks: [
+            minutesOOR > 0 ? `out of range ${minutesOOR}m` : null,
+            tracked.volatility != null ? `volatility ${tracked.volatility}` : null,
+          ].filter(Boolean),
+          metrics: {
+            pnl_usd: pnlUsd,
+            pnl_pct: pnlPct,
+            fees_usd: feesUsd,
+            minutes_held: minutesHeld,
+          },
+        }, "direct close");
+
+        return {
+          success: true,
+          position: position_address,
+          pool: poolAddress,
+          pool_name: closeDisplayName,
+          claim_txs: claimTxHashes,
+          close_txs: closeTxHashes,
+          txs: txHashes,
           pnl_usd: pnlUsd,
           pnl_pct: pnlPct,
-          fees_usd: feesUsd,
-          minutes_held: minutesHeld,
-        },
-      }, "direct close");
-
+          pnl_sol: pnlSol,
+          pnl_sol_pct: pnlSolPct,
+          pnl_estimated: estimated,
+          pnl_display_value: config.management.solMode ? pnlSol : pnlUsd,
+          pnl_display_pct: config.management.solMode ? pnlSolPct : pnlPct,
+          pnl_display_unit: config.management.solMode ? "SOL" : "USD",
+          close_meta: buildCloseNotificationMeta({
+            tracked,
+            snapshot: _preCloseSnapshot,
+            positionAddress: position_address,
+            minutesHeld,
+          }),
+          cooldown_summary: performanceRecord?.cooldown_summary || [],
+          performance_event: performanceRecord?.performance_event || null,
+          base_mint: directBaseMint,
+          auto_swap: directAutoSwap,
+        };
+      };
+      if (!skip_swap) return await settle();
+      const settlement = settle().catch(error => {
+        log("close_warn", `PnL finalization failed: ${error.message}`);
+        return { ...buildCloseSnapshotMetrics(_preCloseSnapshot), pnl_estimated: true };
+      });
       return {
-        success: true,
-        position: position_address,
-        pool: poolAddress,
-        pool_name: closeDisplayName,
-        claim_txs: claimTxHashes,
-        close_txs: closeTxHashes,
-        txs: txHashes,
-        pnl_usd: pnlUsd,
-        pnl_pct: pnlPct,
-        pnl_sol: pnlSol,
-        pnl_sol_pct: pnlSolPct,
-        pnl_display_value: config.management.solMode ? pnlSol : pnlUsd,
-        pnl_display_pct: config.management.solMode ? pnlSolPct : pnlPct,
-        pnl_display_unit: config.management.solMode ? "SOL" : "USD",
-        close_meta: buildCloseNotificationMeta({
-          tracked,
-          snapshot: _preCloseSnapshot,
-          positionAddress: position_address,
-          minutesHeld,
-        }),
-        cooldown_summary: performanceRecord?.cooldown_summary || [],
-        performance_event: performanceRecord?.performance_event || null,
-        base_mint: directBaseMint,
-        auto_swap: directAutoSwap,
+        success: true, position: position_address, pool: poolAddress, pool_name: closeDisplayName,
+        claim_txs: [], close_txs: closeTxHashes, txs: txHashes, base_mint: directBaseMint,
+        before_raw: beforeBalance?.raw ?? null, close_slot: directVerification.slot,
+        claim_and_close: claimAndClose, expects_token: expectsToken,
+        settlement,
       };
     }
 
@@ -2931,6 +2943,10 @@ export async function closePosition({ position_address, reason, skip_swap = fals
       claim_txs: claimTxHashes,
       close_txs: closeTxHashes,
       txs: txHashes,
+      before_raw: beforeBalance?.raw ?? null,
+      close_slot: directVerification.slot,
+      claim_and_close: claimAndClose,
+      expects_token: expectsToken,
       close_meta: buildCloseNotificationMeta({
         tracked,
         snapshot: preCloseSnapshot,
@@ -2945,12 +2961,13 @@ export async function closePosition({ position_address, reason, skip_swap = fals
     // — i.e. the position was already closed on-chain (manually or race condition).
     // Treat as a successful close so the bot doesn't retry indefinitely.
     const isAlreadyClosed =
+      error.message === `Position account ${position_address} not found` ||
       error.message?.includes("AccountOwnedByWrongProgram") ||
       error.message?.includes("0xbbf") ||
       error.message?.includes("custom program error: 0xbbf") ||
       String(error.logs || "").includes("AccountOwnedByWrongProgram");
 
-    if (isAlreadyClosed) {
+    if (isAlreadyClosed && (await getPositionAccountCloseStatus(position_address)).closed) {
       log("close_warn", `Position ${position_address} already closed on-chain (AccountOwnedByWrongProgram) — marking as closed`);
       try { recordClose(position_address, reason || "already closed on-chain"); } catch (_) {}
       _intentionallyClosedPositions.set(position_address, Date.now());
@@ -3062,9 +3079,10 @@ async function lookupPoolForPosition(position_address, walletAddress) {
     new PublicKey(walletAddress)
   );
 
-  for (const [lbPairKey, positionData] of Object.entries(allPositions)) {
+  const entries = allPositions instanceof Map ? allPositions.entries() : Object.entries(allPositions);
+  for (const [lbPairKey, positionData] of entries) {
     for (const pos of positionData.lbPairPositionsData || []) {
-      if (pos.publicKey.toString() === position_address) return lbPairKey;
+      if (pos.publicKey.toString() === position_address) return lbPairKey.toString();
     }
   }
 

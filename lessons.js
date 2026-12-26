@@ -34,9 +34,9 @@ function optionalNumber(value) {
 
 export async function recordPerformance(perf = {}) {
   const data = load();
-  if (perf.position && data.performance.some((entry) => entry.position === perf.position)) {
-    return data.performance.find((entry) => entry.position === perf.position);
-  }
+  const index = perf.position ? data.performance.findIndex(entry => entry.position === perf.position) : -1;
+  const existing = data.performance[index];
+  if (existing && !(existing.pnl_pending && perf.pnl_pending === false)) return existing;
 
   const initialUsd = optionalNumber(perf.initial_value_usd) ?? 0;
   const finalUsd = perf.pnl_unavailable ? null : (optionalNumber(perf.final_value_usd) ?? 0);
@@ -57,10 +57,11 @@ export async function recordPerformance(perf = {}) {
     initial_value_sol: optionalNumber(perf.initial_value_sol),
     final_value_sol: optionalNumber(perf.final_value_sol),
     range_efficiency: minutesHeld > 0 ? Number(((minutesInRange / minutesHeld) * 100).toFixed(2)) : 0,
-    recorded_at: perf.recorded_at || new Date().toISOString(),
+    recorded_at: existing?.recorded_at || perf.recorded_at || new Date().toISOString(),
     ledger_type: "close",
   };
-  data.performance.push(entry);
+  if (existing) data.performance[index] = entry;
+  else data.performance.push(entry);
   save(data);
   return entry;
 }
