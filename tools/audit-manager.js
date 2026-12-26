@@ -11,6 +11,8 @@ const runtimeFiles = [
   "telegram.js",
   "flips.js",
   "exit-rules.js",
+  "liquidity-guard.js",
+  "tools/pnl.js",
   "execution.js",
   "state.js",
   "tools/dlmm.js",

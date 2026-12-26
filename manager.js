@@ -30,6 +30,12 @@ function fmt(value, decimals = 4) {
   return Number.isFinite(number) ? number.toFixed(decimals).replace(/\.?(0+)$/, "") : "?";
 }
 
+export function positionPnlLabel(position) {
+  if (position.pnl_sync_reason) return "⏳ Sinkronisasi";
+  if (position.pnl_pct_suspicious || position.pnl_pct == null) return "?";
+  return `${fmt(position.pnl_pct, 2)}%`;
+}
+
 function positionLine(position, action) {
   const range = position.lower_bin != null && position.upper_bin != null && position.active_bin != null
     ? `${position.lower_bin} → ${position.upper_bin} | active ${position.active_bin}`
@@ -43,7 +49,8 @@ function positionLine(position, action) {
     SEP,
     `📍 Position: ${position.position.slice(0, 8)}... | Age: ${position.age_minutes ?? "?"}m`,
     `💰 Value: ${unit()}${fmt(position.total_value_usd)} | 💸 Unclaimed: ${unit()}${fmt(position.unclaimed_fees_usd)}`,
-    `📈 PnL: ${fmt(position.pnl_pct, 2)}% | Yield: ${fmt(position.fee_per_tvl_24h, 2)}%`,
+    `📈 PnL: ${positionPnlLabel(position)} | Yield: ${fmt(position.fee_per_tvl_24h, 2)}%`,
+    ...(position.pnl_sync_reason ? [`⏸ TP & trailing ditunda • ${position.pnl_sync_reason}`] : []),
     `📏 Range: ${range} | ${progressLabel}`,
     `🔔 Action: ${actionLabel}`,
   ];
@@ -109,8 +116,10 @@ export async function runManagementCycle({ silent = false } = {}) {
     const executionResults = [];
     for (const entry of actions) {
       if (entry.action === "CLOSE") {
-        const result = await executeBotClose(entry.position, entry.reason);
-        executionResults.push({ ...entry, result });
+        const result = await executeBotClose(entry.position, entry.reason, entry.signal);
+        executionResults.push(result?.pnl_deferred
+          ? { position: entry.position, action: "STAY", reason: result.reason, result }
+          : { ...entry, result });
       } else if (entry.action === "CLAIM") {
         const result = await executeBotClaim(entry.position);
         executionResults.push({ ...entry, result });

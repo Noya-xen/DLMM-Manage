@@ -37,6 +37,7 @@ import { normalizeMint, swapToken, swapWalletTokenToSolWithRetry } from "./walle
 import { appendDecision } from "../decision-log.js";
 import { getAndClearStagedSignals } from "../signal-tracker.js";
 import { computePositions, isClosedPnlSuspicious, readFeeTvl24h } from "./pnl.js";
+import { positionShares } from "../liquidity-guard.js";
 import { notifyClose } from "../telegram.js";
 import { enqueueSwapRecovery } from "../swap-recovery-queue.js";
 
@@ -1431,6 +1432,16 @@ function handleRpcGhostClose(entry) {
   });
 }
 
+function stalePositions() {
+  return {
+    ..._positionsCache,
+    stale: true,
+    positions: _positionsCache.positions.map((position) => ({
+      ...position, pnl_pct_suspicious: true, pnl_sync_reason: "Menunggu data posisi terbaru",
+    })),
+  };
+}
+
 export async function getMyPositions({ force = false, silent = false } = {}) {
   if (!force && _positionsCache && Date.now() - _positionsCacheAt < POSITIONS_CACHE_TTL) {
     return _positionsCache;
@@ -1445,6 +1456,7 @@ export async function getMyPositions({ force = false, silent = false } = {}) {
   }
 
   _positionsInflight = (async () => { try {
+    const verifiedByAddress = new Map();
     if (config.pnl.source === "rpc") {
       try {
         if (!silent) log("positions", "Computing PnL from dedicated RPC...");
@@ -1458,6 +1470,9 @@ export async function getMyPositions({ force = false, silent = false } = {}) {
           throw new Error(`RPC returned 0 positions while state tracks ${trackedOpen.length}; verifying through legacy path`);
         }
         if (rpcResult.positions.length < trackedOpen.length) {
+          // Keep independently verified positions eligible for profit exits
+          // while the portfolio API checks any missing accounts.
+          for (const position of rpcResult.positions) verifiedByAddress.set(position.position, position);
           throw new Error(`RPC returned only ${rpcResult.positions.length}/${trackedOpen.length} tracked positions; verifying through legacy path`);
         }
 
@@ -1536,6 +1551,11 @@ export async function getMyPositions({ force = false, silent = false } = {}) {
     const positions = [];
     for (const pool of pools) {
       for (const positionAddress of (pool.listPositions || [])) {
+        const verified = verifiedByAddress.get(positionAddress);
+        if (verified) {
+          positions.push(verified);
+          continue;
+        }
         let tracked = getTrackedPosition(positionAddress);
         const isOOR = pool.outOfRange || pool.positionsOutOfRange?.includes(positionAddress);
 
@@ -1613,10 +1633,8 @@ export async function getMyPositions({ force = false, silent = false } = {}) {
         const pnlPctDiff = reportedPnlPct != null && derivedPnlPct != null
           ? Math.abs(reportedPnlPct - derivedPnlPct)
           : null;
-        // Keep reported-vs-derived PnL difference as a diagnostic only. Using it
-        // to suppress exits can freeze stop-loss/trailing rules on volatile pools
-        // exactly when the bot needs to act.
-        const pnlPctSuspicious = false;
+        // Both reported and derived PnL here come from the same indexer.
+        // Without a matching RPC share snapshot neither can verify a capital change.
         if (pnlPctDiff != null && pnlPctDiff > (config.management.pnlSanityMaxDiffPct ?? 5)) {
           log("positions_warn", `PnL pct diff diagnostic for ${positionAddress.slice(0, 8)}: reported=${reportedPnlPct.toFixed(2)} derived=${derivedPnlPct.toFixed(2)} diff=${pnlPctDiff.toFixed(2)}`);
         }
@@ -1700,7 +1718,8 @@ export async function getMyPositions({ force = false, silent = false } = {}) {
             : null,
           pnl_pct_derived:    derivedPnlPct != null ? Math.round(derivedPnlPct * 100) / 100 : null,
           pnl_pct_diff:       pnlPctDiff != null ? Math.round(pnlPctDiff * 100) / 100 : null,
-          pnl_pct_suspicious: !!pnlPctSuspicious,
+          pnl_pct_suspicious: true,
+          pnl_sync_reason: "Menunggu verifikasi likuiditas RPC",
           unclaimed_fees_true_usd: lpData
             ? Math.round(safeNum(lpData.unCollectedFee) * 10000) / 10000
             : binData
@@ -1766,7 +1785,7 @@ export async function getMyPositions({ force = false, silent = false } = {}) {
           // Return stale cache if we have it, otherwise return the empty result without syncing
           if (_positionsCache && !_positionsCache.error && _positionsCache.positions?.length > 0) {
             log("positions_warn", `Returning stale cache (age: ${Math.round((Date.now() - _positionsCacheAt) / 1000)}s)`);
-            return { ..._positionsCache, stale: true };
+            return stalePositions();
           }
           // No cache — return empty without syncing state
           return result;
@@ -1819,7 +1838,7 @@ export async function getMyPositions({ force = false, silent = false } = {}) {
     // Return stale cache to prevent ghost-close from API failures
     if (_positionsCache && !_positionsCache.error) {
       log("positions_warn", `Returning stale cache to prevent ghost-close (age: ${Math.round((Date.now() - _positionsCacheAt) / 1000)}s)`);
-      return { ..._positionsCache, stale: true };
+      return stalePositions();
     }
     return { wallet: walletAddress, total_positions: 0, positions: [], error: error.message };
   } finally {
@@ -2162,7 +2181,7 @@ async function verifyPositionAccountClosed(positionAddress, {
   };
 }
 
-export async function closePosition({ position_address, reason, skip_swap = false, emergency = false }) {
+export async function closePosition({ position_address, reason, skip_swap = false, emergency = false, expectedShares = null }) {
   position_address = normalizeMint(position_address);
   if (_closingPositions.has(position_address)) {
     return {
@@ -2613,6 +2632,11 @@ export async function closePosition({ position_address, reason, skip_swap = fals
     const positionPubKey = new PublicKey(position_address);
     const claimTxHashes = [];
     const closeTxHashes = [];
+    const deferProfitExit = () => {
+      _positionsCacheAt = 0;
+      log("pnl_sync", `${position_address.slice(0, 8)}: liquidity changed or unavailable before close`);
+      return { success: false, pnl_deferred: true, reason: "Memeriksa ulang likuiditas posisi", claim_txs: claimTxHashes };
+    };
 
     // ─── Step 1: Claim Fees (to clear account state) ───────────
     const recentlyClaimed = tracked?.last_claim_at && (Date.now() - new Date(tracked.last_claim_at).getTime()) < 60_000;
@@ -2622,6 +2646,9 @@ export async function closePosition({ position_address, reason, skip_swap = fals
       } else {
         log("close", `Step 1: Claiming fees for ${position_address}`);
         const positionData = await pool.getPosition(positionPubKey);
+        if (expectedShares && positionShares(positionData?.positionData?.positionBinData) !== expectedShares) {
+          return deferProfitExit();
+        }
         const claimTxs = await pool.claimSwapFee({
           owner: wallet.publicKey,
           position: positionData,
@@ -2645,6 +2672,9 @@ export async function closePosition({ position_address, reason, skip_swap = fals
     try {
       const positionDataForClose = await pool.getPosition(positionPubKey);
       const processed = positionDataForClose?.positionData;
+      if (expectedShares && positionShares(processed?.positionBinData) !== expectedShares) {
+        return deferProfitExit();
+      }
       if (processed) {
         closeFromBinId = processed.lowerBinId ?? closeFromBinId;
         closeToBinId = processed.upperBinId ?? closeToBinId;
@@ -2653,6 +2683,7 @@ export async function closePosition({ position_address, reason, skip_swap = fals
       }
     } catch (e) {
       log("close_warn", `Could not check liquidity state: ${e.message}`);
+      if (expectedShares) return deferProfitExit();
     }
 
     if (hasLiquidity) {

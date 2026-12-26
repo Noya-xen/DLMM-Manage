@@ -1,7 +1,7 @@
 import { config } from "./config.js";
 import { closePosition, claimFees, getMyPositions } from "./tools/dlmm.js";
 import { getOnChainTokenBalance, swapToken } from "./tools/wallet.js";
-import { getTrackedPosition } from "./state.js";
+import { getTrackedPosition, isCurrentPnl } from "./state.js";
 import { notifyClose } from "./telegram.js";
 import { enqueueSwapRecovery } from "./swap-recovery-queue.js";
 import { recordInternalTransactions } from "./wallet-activity.js";
@@ -152,7 +152,7 @@ async function notifyBotClose(position, result, swap, reason) {
   }).catch((error) => log("telegram_error", `Close notification failed: ${error.message}`));
 }
 
-export async function executeBotClose(position, reason) {
+export async function executeBotClose(position, reason, signal = null) {
   const address = position?.position;
   if (!address || closeLocks.has(address)) return { success: false, error: "Position close already in progress" };
   closeLocks.add(address);
@@ -163,7 +163,16 @@ export async function executeBotClose(position, reason) {
     // The copied SDK close path has its own legacy full-balance swap. Disable
     // it so this manager can apply the position-aware duplicate-token policy
     // and keep Telegram/manual-close behavior unambiguous.
-    const result = await closePosition({ position_address: address, reason, skip_swap: true });
+    const profitExit = signal === "TAKE_PROFIT" || signal === "TRAILING_TP";
+    const expectedShares = profitExit ? getTrackedPosition(address)?.pnl_liquidity?.anchor?.shares : null;
+    if (profitExit && (!expectedShares || !isCurrentPnl(position))) {
+      return { success: false, pnl_deferred: true, reason: "Menunggu verifikasi PnL terbaru" };
+    }
+    const result = await closePosition({ position_address: address, reason, skip_swap: true, expectedShares });
+    if (result?.pnl_deferred) {
+      if (result.claim_txs?.length) recordInternalTransactions(result.claim_txs, "bot_claim", { position: address });
+      return result;
+    }
     if (result?.dry_run) {
       await notifyBotClose(position, result, { success: true, dry_run: true }, reason);
       return result;

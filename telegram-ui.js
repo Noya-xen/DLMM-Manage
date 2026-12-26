@@ -1,7 +1,7 @@
 import { config } from "./config.js";
 import { getWalletBalances } from "./tools/wallet.js";
 import { getTrackedPosition } from "./state.js";
-import { getFreshPositions, runManagementCycle, isManagementBusy } from "./manager.js";
+import { getFreshPositions, runManagementCycle, isManagementBusy, positionPnlLabel } from "./manager.js";
 import { executeBotClose, executeBotClaim } from "./execution.js";
 import { getFlipsStatus } from "./flips.js";
 import { runSwapRecovery } from "./recovery.js";
@@ -113,7 +113,7 @@ function dashboardText(wallet, positions) {
     "📊 Portfolio",
     `Positions: ${positions.length}`,
     `Value: ${unit()}${fmt(totalValue)}`,
-    `PnL: ${unit()}${fmt(totalPnl)}`,
+    positions.some((p) => p.pnl_sync_reason) ? "PnL: ⏳ Sinkronisasi" : `PnL: ${unit()}${fmt(totalPnl)}`,
     "",
     `🟢 Manager: ${mode()}`,
     `🔁 FLIPS: ${settings.flips.enabled ? "ACTIVE" : "INACTIVE"}`,
@@ -134,7 +134,8 @@ function positionCard(position, index = position.display_index, includeActions =
     `⏱ Age: ${ageLabel(position)} | Entry: ${entryLabel(position)}`,
     `💰 Value: ${unit()}${fmt(position.total_value_usd)}`,
     `💸 Unclaimed: ${unit()}${fmt(position.unclaimed_fees_usd)}`,
-    `📈 PnL: ${fmt(position.pnl_pct, 2)}% | Yield: ${fmt(position.fee_per_tvl_24h, 2)}%`,
+    `📈 PnL: ${positionPnlLabel(position)} | Yield: ${fmt(position.fee_per_tvl_24h, 2)}%`,
+    ...(position.pnl_sync_reason ? [`⏸ TP & trailing ditunda • ${position.pnl_sync_reason}`] : []),
     `📏 Range: ${range} | Active: ${position.active_bin ?? "?"} | ${flips.rangeProgress == null ? "?" : `${fmt(flips.rangeProgress, 1)}%`}`,
     `🎯 TP: ${fmt(settings.takeProfitPct, 2)}% | 📉 Trail: ${settings.trailingTakeProfit ? `${fmt(settings.trailingDropPct, 2)}%` : "OFF"}`,
     `🔁 Strategy: ${settings.strategy.toUpperCase()}`,
@@ -164,7 +165,7 @@ async function showHome(message) {
 async function showPositions(message) {
   const positions = await freshPositions();
   const text = positions.length
-    ? ["📊 OPEN POSITIONS", SEP, "Pilih posisi untuk melihat detail:", "", positions.map((p) => `${p.display_index}. ${p.pair || "Unknown-SOL"} | ${positionStatus(p)} | PnL ${fmt(p.pnl_pct, 2)}%`).join("\n")].join("\n")
+    ? ["📊 OPEN POSITIONS", SEP, "Pilih posisi untuk melihat detail:", "", positions.map((p) => `${p.display_index}. ${p.pair || "Unknown-SOL"} | ${positionStatus(p)} | PnL ${positionPnlLabel(p)}`).join("\n")].join("\n")
     : ["📊 OPEN POSITIONS", SEP, "Tidak ada posisi terbuka."].join("\n");
   const buttons = positions.map((position) => [{ text: `${position.display_index}. ${position.pair || "Position"}`, callback_data: `ui:pos:${position.display_index}` }]);
   buttons.push([{ text: "🔄 Refresh", callback_data: "ui:positions" }, { text: "⬅️ Back", callback_data: "ui:home" }]);
@@ -407,7 +408,7 @@ async function showClose(message) {
     "🔴 CLOSE POSITION",
     SEP,
     positions.length ? "Pilih posisi yang ingin ditutup:" : "Tidak ada posisi terbuka.",
-    positions.length ? positions.map((p) => `${p.display_index}. ${p.pair || "Unknown-SOL"} | Value ${unit()}${fmt(p.total_value_usd)} | PnL ${fmt(p.pnl_pct, 2)}%`).join("\n") : "",
+    positions.length ? positions.map((p) => `${p.display_index}. ${p.pair || "Unknown-SOL"} | Value ${unit()}${fmt(p.total_value_usd)} | PnL ${positionPnlLabel(p)}`).join("\n") : "",
     SEP,
     "Close melalui menu memerlukan konfirmasi.",
   ].filter(Boolean).join("\n");
@@ -424,7 +425,7 @@ async function showCloseConfirmation(message, target) {
   const positions = await freshPositions();
   const position = findPosition(positions, target);
   if (!position) return render(message, "❌ Posisi tidak ditemukan.", backRow("ui:close"));
-  return render(message, ["⚠️ CONFIRM CLOSE", SEP, `Position #${target}: ${position.pair}`, `Value: ${unit()}${fmt(position.total_value_usd)}`, `PnL: ${fmt(position.pnl_pct, 2)}%`, "", "Liquidity akan ditutup dan residual token di-swap ke SOL.", SEP].join("\n"), [[{ text: "✅ Yes, Close", callback_data: `ui:close_yes:${target}` }], [{ text: "⬅️ Back", callback_data: "ui:close" }]]);
+  return render(message, ["⚠️ CONFIRM CLOSE", SEP, `Position #${target}: ${position.pair}`, `Value: ${unit()}${fmt(position.total_value_usd)}`, `PnL: ${positionPnlLabel(position)}`, "", "Liquidity akan ditutup dan residual token di-swap ke SOL.", SEP].join("\n"), [[{ text: "✅ Yes, Close", callback_data: `ui:close_yes:${target}` }], [{ text: "⬅️ Back", callback_data: "ui:close" }]]);
 }
 
 async function closeTarget(target) {

@@ -1,8 +1,9 @@
 import { config } from "./config.js";
-import { confirmPeak, updatePnlAndCheckExits } from "./state.js";
+import { confirmPeak, isCurrentPnl, updatePnlAndCheckExits } from "./state.js";
 import { getEffectivePositionSettings } from "./manager-settings.js";
 
 function finite(value) {
+  if (value == null || value === "") return null;
   const number = Number(value);
   return Number.isFinite(number) ? number : null;
 }
@@ -40,7 +41,6 @@ export function evaluateExitRule(position, { confirmTicks = config.pnl.confirmTi
   const lower = finite(position?.lower_bin);
   const upper = finite(position?.upper_bin);
   const pnl = finite(position?.pnl_pct);
-  const pnlValid = !position?.pnl_pct_suspicious && pnl != null;
   const mgmt = exitConfig(position);
 
   // OOR dump is the highest-priority exit and fires on the first valid range tick.
@@ -54,10 +54,12 @@ export function evaluateExitRule(position, { confirmTicks = config.pnl.confirmTi
   }
 
   // Update peak/OOR/trailing state. Disabled rules are filtered in exitConfig().
+  const pnlValid = pnl != null && isCurrentPnl(position);
   let stateExit = null;
   if (position?.position) {
     if (pnlValid) confirmPeak(position.position, pnl, confirmTicks);
-    stateExit = updatePnlAndCheckExits(position.position, position, mgmt);
+    const observation = pnlValid ? position : { ...position, pnl_pct_suspicious: true };
+    stateExit = updatePnlAndCheckExits(position.position, observation, mgmt);
   }
 
   // Fixed take-profit has precedence over a simultaneous trailing/OOR signal.
@@ -70,7 +72,7 @@ export function evaluateExitRule(position, { confirmTicks = config.pnl.confirmTi
     };
   }
 
-  if (stateExit?.action === "TRAILING_TP") {
+  if (pnlValid && stateExit?.action === "TRAILING_TP") {
     return {
       action: "CLOSE",
       signal: "TRAILING_TP",

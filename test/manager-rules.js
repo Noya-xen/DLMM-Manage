@@ -5,6 +5,7 @@ import fs from "node:fs";
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "meteora-manager-test-"));
 process.env.STATE_FILE = path.join(temp, "state.json");
+process.env.BOT_SETTINGS_FILE = path.join(temp, "settings.json");
 process.env.PERFORMANCE_FILE = path.join(temp, "performance.json");
 process.env.WALLET_HISTORY_FILE = path.join(temp, "wallet.json");
 process.env.WALLET_ACTIVITY_FILE = path.join(temp, "activity.json");

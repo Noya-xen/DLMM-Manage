@@ -2,8 +2,10 @@ import { Connection, PublicKey } from "@solana/web3.js";
 import { createRequire } from "module";
 import { config } from "../config.js";
 import { log } from "../logger.js";
+import { positionShares } from "../liquidity-guard.js";
 import {
   getTrackedPosition,
+  observePositionLiquidity,
   trackPosition,
   markOutOfRange,
   markInRange,
@@ -222,29 +224,28 @@ async function getMeteoraData(connection, walletAddress, flatPositions) {
   const positionsByPool = new Map();
   for (const position of flatPositions) {
     if (!positionsByPool.has(position.pool)) positionsByPool.set(position.pool, []);
-    positionsByPool.get(position.pool).push(position.position);
+    positionsByPool.get(position.pool).push(position);
   }
 
   const byPosition = {};
-  await Promise.all([...positionsByPool.entries()].map(async ([pool, addresses]) => {
+  await Promise.all([...positionsByPool.entries()].map(async ([pool, positions]) => {
     const cached = _meteoraCache.get(pool);
-    const signatures = {};
-    await Promise.all(addresses.map(async (address) => {
-      signatures[address] = await getLatestSignature(connection, address);
+    await Promise.all(positions.map(async (position) => {
+      position.signature = await getLatestSignature(connection, position.position);
     }));
 
-    const ageValid = cached && Date.now() - cached.at < ttlMs;
-    const signaturesMatch = cached && addresses.every(
-      (address) => cached.signatures?.[address] === signatures[address],
-    );
-    const data = ageValid && signaturesMatch
-      ? cached.byPosition
-      : await fetchDlmmPnlForPool(pool, walletAddress);
-
-    if (!ageValid || !signaturesMatch) {
-      _meteoraCache.set(pool, { at: Date.now(), byPosition: data, signatures });
+    // A new signature may be visible before Meteora has indexed the deposit.
+    // Keep fetching live totals for the entire time the position is syncing.
+    const canReuse = cached && Date.now() - cached.at < ttlMs && positions.every(({ position, shares, signature }) => {
+      const guard = getTrackedPosition(position)?.pnl_liquidity;
+      return signature && cached.byPosition[position] && guard && !guard.reason &&
+        guard.anchor?.signature === signature && guard.anchor.shares === shares;
+    });
+    const data = canReuse ? cached.byPosition : await fetchDlmmPnlForPool(pool, walletAddress);
+    if (!canReuse) {
+      _meteoraCache.set(pool, { at: Date.now(), byPosition: data });
     }
-    for (const address of addresses) byPosition[address] = data[address] || null;
+    for (const { position } of positions) byPosition[position] = data[position] || null;
   }));
   return byPosition;
 }
@@ -346,6 +347,15 @@ function buildPosition(position, prices, solUsd, meteora, solMode, poolFeeTvl24h
     ? Math.floor((Date.now() - meteora.createdAt * 1000) / 60000)
     : ageFromState;
 
+  const unit = solMode ? "sol" : "usd";
+  const withdrawals = meteora?.allTimeWithdrawals?.total;
+  const liquidity = observePositionLiquidity(position.position, {
+    shares: position.shares,
+    signature: position.signature,
+    unit,
+    deposits: maybeNum(meteora?.allTimeDeposits?.total?.[unit]),
+    withdrawals: maybeNum(withdrawals?.[unit]) ?? (maybeNum(withdrawals?.usd) === 0 ? 0 : null),
+  });
   return {
     position: position.position,
     pool: position.pool,
@@ -366,7 +376,8 @@ function buildPosition(position, prices, solUsd, meteora, solMode, poolFeeTvl24h
     pnl_pct: round(pnlPct, 2),
     pnl_pct_derived: round(pnlPct, 2),
     pnl_pct_diff: pnlPctDiff != null ? round(pnlPctDiff, 2) : null,
-    pnl_pct_suspicious: !!pnlPctSuspicious,
+    ...liquidity,
+    pnl_pct_suspicious: pnlPctSuspicious || liquidity.pnl_pct_suspicious,
     fee_per_tvl_24h: feePerTvl24h != null ? round(feePerTvl24h, 2) : null,
     age_minutes: ageMinutes,
     minutes_out_of_range: minutesOutOfRange(position.position),
@@ -401,6 +412,7 @@ export async function computePositions(walletAddress) {
       const data = item.positionData || {};
       flat.push({
         position: item.publicKey.toString(),
+        shares: positionShares(data.positionBinData),
         pool,
         baseMint,
         tokenXSymbol,

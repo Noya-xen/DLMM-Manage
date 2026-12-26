@@ -12,6 +12,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { log } from "./logger.js";
 import { loadRecoverableJson, saveJsonAtomic } from "./json-store.js";
+import { nextLiquidityState } from "./liquidity-guard.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const STATE_FILE = process.env.STATE_FILE || path.join(__dirname, "state.json");
@@ -241,6 +242,55 @@ export function updateFlipsState(position_address, patch = {}) {
   Object.assign(pos, patch);
   save(state);
   return true;
+}
+
+// Called once per newly acquired snapshot, before it can reach either exit
+// worker. Persist the hold so a restart cannot turn a stale deposit into PnL.
+export function observePositionLiquidity(address, sample, now = Date.now()) {
+  const state = load();
+  const pos = state.positions[address];
+  if (!pos || pos.closed) return { pnl_sync_reason: "Posisi belum terverifikasi", pnl_pct_suspicious: true };
+  const previous = pos.pnl_liquidity;
+  const next = nextLiquidityState(previous, sample, now);
+  if (next !== previous) {
+    // Older state files have no share baseline. A historical deposit increase
+    // or withdrawal means an old peak may belong to a different capital base.
+    if (!previous?.anchor && next.anchor) {
+      const initial = finiteNumber(sample.unit === "sol" ? pos.amount_sol : pos.initial_value_usd);
+      if (sample.withdrawals > 0 || (initial > 0 && sample.deposits > initial)) {
+        next.capitalChanged = true;
+      }
+    }
+    if (next.reason) {
+      pos.pending_peak_pnl_pct = null;
+      pos.pending_peak_started_at = null;
+      pos.pending_peak_confirm_count = 0;
+      pos.pending_trailing_current_pnl_pct = null;
+      pos.pending_trailing_peak_pnl_pct = null;
+      pos.pending_trailing_drop_pct = null;
+      pos.pending_trailing_started_at = null;
+      pos.confirmed_trailing_exit_reason = null;
+      pos.confirmed_trailing_exit_until = null;
+    } else if (previous?.capitalChanged) {
+      // A new capital base can dilute the percentage without a trading loss.
+      // Let confirmPeak establish a new peak from a validated observation.
+      pos.peak_pnl_pct = 0;
+      pos.trailing_active = false;
+    }
+    pos.pnl_liquidity = next;
+    save(state);
+    if (next.reason !== previous?.reason) {
+      log("pnl_sync", `${address.slice(0, 8)}: ${next.reason || "PnL siap digunakan"}`);
+    }
+  }
+  return { pnl_revision: next.revision, pnl_sync_reason: next.reason, pnl_pct_suspicious: !!next.reason };
+}
+
+export function isCurrentPnl(position) {
+  if (position?.pnl_pct_suspicious || position?.pnl_sync_reason || finiteNumber(position?.pnl_pct) == null) return false;
+  const tracked = getTrackedPosition(position.position);
+  const guard = tracked?.pnl_liquidity;
+  return !!tracked && !tracked.closed && !guard?.reason && guard?.revision === position.pnl_revision;
 }
 
 /**
@@ -989,7 +1039,7 @@ export function updatePnlAndCheckExits(position_address, positionData, mgmtConfi
   pos.last_pnl_pct = !pnl_pct_suspicious && currentPnlPct != null && Number.isFinite(Number(currentPnlPct))
     ? Number(currentPnlPct)
     : pos.last_pnl_pct ?? null;
-  pos.last_pnl_usd = finiteNumber(positionData.pnl_usd ?? positionData.pnl_true_usd);
+  if (!pnl_pct_suspicious) pos.last_pnl_usd = finiteNumber(positionData.pnl_usd ?? positionData.pnl_true_usd);
   pos.last_pnl_pct_suspicious = !!pnl_pct_suspicious;
   pos.last_in_range = in_range ?? null;
   pos.last_active_bin = activeBin ?? null;
@@ -1009,7 +1059,7 @@ export function updatePnlAndCheckExits(position_address, positionData, mgmtConfi
   }
 
   // Activate trailing TP once trigger threshold is reached
-  if (mgmtConfig.trailingTakeProfit && !pos.trailing_active && (pos.peak_pnl_pct ?? 0) >= mgmtConfig.trailingTriggerPct) {
+  if (!pnl_pct_suspicious && mgmtConfig.trailingTakeProfit && !pos.trailing_active && (pos.peak_pnl_pct ?? 0) >= mgmtConfig.trailingTriggerPct) {
     pos.trailing_active = true;
     changed = true;
     log("state", `Position ${position_address} trailing TP activated (confirmed peak: ${pos.peak_pnl_pct}%)`);

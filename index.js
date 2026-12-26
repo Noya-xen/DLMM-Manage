@@ -44,7 +44,8 @@ async function fastExitPoll() {
       const exit = evaluateExitRule(position);
       if (!exit || recentExitRequests.has(position.position)) continue;
       recentExitRequests.set(position.position, Date.now());
-      await executeBotClose(position, exit.reason).catch((error) => log("fast_exit_error", error.message));
+      const result = await executeBotClose(position, exit.reason, exit.signal).catch((error) => log("fast_exit_error", error.message));
+      if (result?.pnl_deferred) recentExitRequests.delete(position.position);
     }
     const cutoff = Date.now() - 60_000;
     for (const [position, timestamp] of recentExitRequests) if (timestamp < cutoff) recentExitRequests.delete(position);
